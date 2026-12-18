@@ -1,6 +1,36 @@
-# Subway Escape AI — Head Gesture Recognition for Real-Time Game Control
+# Subway Escape AI
 
-This is the computer vision phase of a university project. A laptop webcam captures head gestures, MediaPipe locates the face, and a Random Forest trained on the team's own recordings recognizes five gestures. The project includes a terminal menu and an OpenCV camera window. All project logic is in `computer_vision.py`.
+A three-lane WebGL railway runner with local head-gesture control. Launch the game from the project root. Keep your existing dataset, trusted model and results in place. No training or evaluation is needed to play.
+
+## Run on Windows
+
+Use 64-bit Python 3.12 and a WebGL-enabled browser. Skip the first command if you already have a compatible virtual environment.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe GUI\app.py
+```
+
+Open **http://127.0.0.1:5000/** on the same computer. Keep the terminal open. For keyboard-only testing in a clean environment, installing Flask 3.1.2 alone is enough.
+
+- Select **Start Game**. Allow Python camera access in Windows privacy settings. Keep your head upright through the countdown and 15 neutral samples. Gameplay starts automatically. If calibration stalls, check the preview, lighting and camera permissions, or select **Use arrows**.
+- Tilt toward a shoulder to move one lane. Raise your chin to jump or lower it to slide. Return to neutral before each new action and after losing tracking. Arrow keys also work during play. Every obstacle row has a clear lane.
+- Press **P** or **Escape** to pause or resume. Pause keeps tracking active and ignores actions. Returning to the menu, losing, or leaving the page disconnects the stream. Restart runs calibration again. Stop Flask with **Ctrl+C**.
+- Each meter earns 10 points and each coin earns 50. The browser stores your best score locally. Use the speaker and slider to adjust sound.
+- If vision is unavailable the game reports it and switches to arrows. Check the terminal for import or camera errors. Close other camera apps. The server loads `models/head_gesture_model.joblib` once on demand. Use only a trusted model. Restart Flask after replacing a model.
+
+## How the game works
+
+`GUI/app.py` serves one page and starts a single camera worker for the local event stream. The worker uses `computer_vision.py` to open the camera without a desktop window, calibrate, read features, subtract the neutral angles, predict with the existing two-frame history and call `game_command`. The preview is mirrored and rate-limited. Movement events bypass preview encoding. Frames stay in memory. No images go to an external service.
+
+`GUI/game.js` consumes numbered actions, updates physics in short steps and recycles three-dimensional street sections, coins and hazards. Speed rises from 9 to 15 m/s. Rows are at least 34 m apart, leaving 24 m after a train. The character, models, textures and sky are generated locally. `GUI/index.html` and `GUI/style.css` provide the menu, HUD and overlays.
+
+`GUI/assets/` includes Three.js 0.160.1 and its RoundedBoxGeometry with a local import (MIT, LICENSE), Lilita One (OFL.txt), and original synthesized WAV music and effects.
+
+## Independent computer vision CLI
+
+The following sections describe the separate research workflow. Collection, training and evaluation can write local files. Skip them when running the game.
 
 ## 1. Set up in VS Code
 
@@ -59,9 +89,9 @@ Send your **two completed CSV files** to the team leader using your team's usual
 
 ## 4. Train and evaluate
 
-1. Choose **2. Train Model**. The program checks all ten CSVs and prints the sample counts by participant and gesture. It chooses the held-out participant using a fixed seed and trains on 2,000 samples from the other four participants. The model and feature configuration are saved together in `models/head_gesture_model.joblib`.
-2. Choose **3. Evaluate Model**. The program loads the saved model and predicts on the 500 samples from the unseen participant. Both sessions of that person stay together. If any CSV changes, rerun training before evaluating.
-3. Open the generated files in `results/`.
+The existing **2. Train Model** action uses all participants and mirrored features and writes a model with `test_id=None`. **3. Evaluate Model** expects a saved model with a held-out participant ID. With a newly trained all-participant model its test selection is empty. Keep the existing results and avoid running evaluation with that model. These commands are independent of gameplay.
+
+Existing evaluation file formats follow.
 
 | File | Contents |
 | --- | --- |
@@ -70,7 +100,7 @@ Send your **two completed CSV files** to the team leader using your team's usual
 | `confusion_matrix.csv` | Counts by actual gesture (rows) and predicted gesture (columns) |
 | `confusion_matrix.png` | A visual version of the same matrix |
 
-Macro scores give each gesture equal weight. The results measure frame-level recognition on one unseen participant after per-session neutral calibration. Frames within a session are related, and five participants give a small sample of how the system may work on other people. The report scores the classifier itself. Live control adds smoothing and command rules. The project starts with empty data, model, and results folders.
+Macro scores give each gesture equal weight. The results measure frame-level recognition on one unseen participant after per-session neutral calibration. Frames within a session are related, and five participants give a small sample of how the system may work on other people. The report scores the classifier itself. Live control adds smoothing and command rules.
 
 ## 5. Test the live camera
 
@@ -80,12 +110,12 @@ On a laptop with the trained project, select **4. Live Camera Test**. Complete n
 
 | Function | What it does |
 | --- | --- |
-| `extract_face_features` | Converts OpenCV's frame from BGR to RGB for MediaPipe. It selects landmarks and scales them using the distance between the outer eye corners. |
-| `estimate_pose` | Uses OpenCV's `solvePnP` to fit six points from MediaPipe's 3D face template to the detected 2D points. Roll measures sideways tilt, pitch measures chin movement, and yaw measures turning left or right. Lens parameters are approximate. Mirroring happens after this calculation. |
-| `calibrate_neutral` | Takes the median of a short series of upright frames. Subtracting that baseline makes the angles relative to your relaxed pose. Calibration frames are separate from the saved gesture samples. |
+| `extract_features` | Converts OpenCV's frame from BGR to RGB for MediaPipe. It selects landmarks and scales them using the distance between the outer eye corners. |
+| `extract_features (pose)` | Uses OpenCV's `solvePnP` to fit six points from MediaPipe's 3D face template to the detected 2D points. Roll measures sideways tilt, pitch measures chin movement, and yaw measures turning left or right. Lens parameters are approximate. Mirroring happens after this calculation. |
+| `calibrate` | Takes the median of a short series of upright frames. Subtracting that baseline makes the angles relative to your relaxed pose. Calibration frames are separate from the saved gesture samples. |
 | `collect_dataset` | Guides both sessions and appends validated feature rows to the correct CSV. |
-| `train_model` and `evaluate_model` | Train on four participant IDs, then measure performance on the remaining ID using the saved model. |
-| `predict_gesture` | Takes the model, a calibrated feature vector, and a per-player deque. It checks confidence and roll or pitch direction, then requires five consistent frames. It can be called from future game code without opening a camera window. |
-| `game_command` | Maps a stable gesture to a command. A stable NEUTRAL re-arms movement. An uncertain prediction or missing face leaves the movement latch in its current state. |
+| `train_model` and `evaluate_model` | See the test ID limitation in section 4. |
+| `predict_gesture` | Takes the model, a calibrated feature vector, and a per-player deque. It checks the existing confidence thresholds and requires two consistent frames in live play. |
+| `game_command` | Maps a stable gesture to a command. A stable NEUTRAL re-arms movement. The live loops disarm movement on a missing face. |
 
 The six template coordinates come from the MediaPipe canonical face model (Apache 2.0). [MediaPipe source](https://github.com/google-ai-edge/mediapipe/blob/v0.10.21/mediapipe/modules/face_geometry/data/canonical_face_model.obj)
