@@ -4,3 +4,10 @@ __pycache__/
 *.pyc
 dataset/*.csv
 models/*.joblib
+.venv/
+.venv_new/
+venv/
+__pycache__/
+dataset/
+models/
+*.zip

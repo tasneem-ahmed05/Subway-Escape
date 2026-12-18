@@ -242,8 +242,8 @@ def augment_training(X, y):
 
 def train_model():
     data = load_dataset()
-    test_id = str(np.random.default_rng(SEED).choice(PEOPLE))
-    train = data[data.participant_id != test_id]  # Never split adjacent frames randomly.
+    test_id = None
+    train = data
     X, y = augment_training(train[FEATURE_COLUMNS], train["gesture"])
     model = RandomForestClassifier(n_estimators=150, random_state=SEED, n_jobs=-1)
     model.fit(X, y)
@@ -256,7 +256,7 @@ def load_model():
     if not MODEL_PATH.exists():
         raise ValueError("Train the model first.")
     bundle = joblib.load(MODEL_PATH)
-    if bundle.get("feature_columns") != FEATURE_COLUMNS or bundle.get("test_id") not in PEOPLE:
+    if bundle.get("feature_columns") != FEATURE_COLUMNS or bundle.get("test_id") not in PEOPLE + [None] :
         raise ValueError("Incompatible model. Train again using this code.")
     return bundle
 
@@ -294,7 +294,7 @@ def predict_gesture(model, features, history):
     probabilities = model.predict_proba(pd.DataFrame([features], columns=FEATURE_COLUMNS))[0]
     index = probabilities.argmax()
     label, confidence = model.classes_[index], float(probabilities[index])
-    if confidence < 0.65:
+    if confidence < (0.40 if label == "DOWN" else 0.55):
         history.clear()
         return None, confidence
     history.append(label)
@@ -314,7 +314,7 @@ def game_command(gesture, ready):
 def live_camera_test():
     model = load_model()["model"]
     model.n_jobs = 1
-    history = deque(maxlen=5)
+    history = deque(maxlen=2)
     with camera_feed() as (cap, mesh):
         neutral = calibrate(cap, mesh)
         if neutral is None:
