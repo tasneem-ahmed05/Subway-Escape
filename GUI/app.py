@@ -32,7 +32,50 @@ def assets(name):
     return send_from_directory(ROOT / "GUI" / "assets", name)
 
 
-def capture(events, stopped, debug):
+class DirectCamera:
+    """One action per excursion from the calibrated resting pose."""
+
+    def __init__(self, roll, pitch):
+        self.limits = (roll, pitch)
+        self.filtered = self.held = None
+        self.ready = False
+
+    def update(self, features):
+        if features is None:
+            self.filtered = self.held = None
+            self.ready = False
+            return None, dict(gesture="No face", ready=False)
+
+        # Current frame dominates. No dwell timer or classifier history.
+        angles = tuple(map(float, features[:2]))
+        if self.filtered is None:
+            self.filtered = angles
+        else:
+            self.filtered = tuple(.82 * new + .18 * old
+                                  for new, old in zip(angles, self.filtered))
+        roll, pitch = self.filtered
+        x, y = roll / self.limits[0], pitch / self.limits[1]
+        strength = max(abs(x), abs(y))
+        command = None
+        # Release before exact neutral. No repeat while holding a tilt.
+        if strength <= .68:
+            self.ready = True
+            self.held = None
+        elif self.ready and strength >= 1:
+            # Unmirrored solvePnP angles: positive roll left, positive pitch up.
+            if abs(x) >= abs(y):
+                self.held = "LEFT" if x > 0 else "RIGHT"
+                command = "MOVE_" + self.held
+            else:
+                self.held = "UP" if y > 0 else "DOWN"
+                command = "JUMP" if y > 0 else "SLIDE"
+            self.ready = False
+        label = self.held or ("NEUTRAL" if self.ready else "Center head")
+        return command, dict(gesture=label, ready=self.ready,
+                             roll=round(roll, 1), pitch=round(pitch, 1))
+
+
+def capture(events, stopped, debug, direct):
     global model
     if not camera.acquire(timeout=2):
         events.put(dict(error="Camera busy."))
@@ -40,16 +83,16 @@ def capture(events, stopped, debug):
     try:
         if stopped.is_set():
             return
-        if not (ROOT / "models/head_gesture_model.joblib").is_file():
+        if direct is None and not (ROOT / "models/head_gesture_model.joblib").is_file():
             events.put(dict(error="Gesture model unavailable."))
             return
         import computer_vision as cv
-        if model is None:
+        if direct is None and model is None:
             model = cv.load_model()["model"]
             model.n_jobs = 1
         last = 0
 
-        def publish(frame, **data):
+        def publish(frame, points, **data):
             nonlocal last
             if stopped.is_set():
                 return -1
@@ -57,14 +100,26 @@ def capture(events, stopped, debug):
             # their own messages, independent of JPEG timing and queue depth.
             if monotonic() - last >= .08:
                 last = monotonic()
-                small = cv.cv2.resize(cv.cv2.flip(frame, 1), (192, 144))
+                small = cv.cv2.resize(frame, (240, 180))
+                if points is not None:
+                    # Only draw on the preview, never on the tracker input.
+                    h, w = frame.shape[:2]
+                    xy = points[:, :2] * [240 / w, 180 / h]
+                    valid = (xy >= 0).all(axis=1) & (xy < [240, 180]).all(axis=1)
+                    pixels = xy[valid].astype(int)
+                    small[pixels[:, 1], pixels[:, 0]] = (80, 255, 120)
+                    for i in cv.POSE_IDS:
+                        if valid[i]:
+                            cv.cv2.circle(small, tuple(xy[i].astype(int)), 2,
+                                          (40, 255, 255), -1)
+                small = cv.cv2.flip(small, 1)
                 ok, jpeg = cv.cv2.imencode(".jpg", small, [cv.cv2.IMWRITE_JPEG_QUALITY, 72])
                 if ok and events.qsize() < 2:
                     events.put(dict(frame=base64.b64encode(jpeg).decode(), **data))
             return 0
 
         def preview(frame, points, instructions, status, keys):
-            return publish(frame, status=status)
+            return publish(frame, points, status=status)
 
         if stopped.is_set():
             return
@@ -77,41 +132,41 @@ def capture(events, stopped, debug):
             previous = None
             frame_id = 0
             while not stopped.is_set():
-                frame, _, features = cv.read_frame(cap, mesh)
-                if features is None:
-                    ready = False
-                else:
+                frame, points, features = cv.read_frame(cap, mesh)
+                if features is not None:
                     features[:3] -= neutral
-                gesture, confidence = cv.predict_gesture(model, features, history)
-                command, ready = cv.game_command(gesture, ready)
+                if direct is not None:
+                    command, state = direct.update(features)
+                else:
+                    if features is None:
+                        ready = False
+                    gesture, confidence = cv.predict_gesture(model, features, history)
+                    command, ready = cv.game_command(gesture, ready)
+                    label = str(gesture) if gesture is not None else (
+                        "No face" if features is None else "Tracking")
+                    state = dict(gesture=label, confidence=float(confidence), ready=ready)
                 frame_id += 1
-                label = str(gesture) if gesture is not None else (
-                    "No face" if features is None else "Tracking")
-                state = dict(gesture=label, confidence=float(confidence),
-                             ready=ready, frame_id=frame_id)
+                state["frame_id"] = frame_id
+                transition = (state["gesture"], state["ready"])
                 if debug:
-                    print(f"[CV prediction] frame={frame_id} gesture={label} "
-                          f"confidence={confidence:.3f} ready={ready} command={command}",
-                          flush=True)
-                # RUN arms controls, including the first time after calibration.
-                # Never let a preview throttle suppress this transition.
+                    print("[CV prediction]", state, command, flush=True)
                 if command and command != "RUN":
                     events.put(dict(command=command, **state))
-                elif previous != (label, ready):
+                elif previous != transition:
                     events.put(state)
-                previous = (label, ready)
-                publish(frame, **state)
+                previous = transition
+                publish(frame, points, **state)
     except Exception:
         app.logger.exception("Vision unavailable")
-        events.put(dict(error="Check camera, model and Python dependencies."))
+        events.put(dict(error="Check camera access and Python dependencies."))
     finally:
         camera.release()
         events.put(None)
 
 
-def stream(debug=False):
+def stream(direct, debug=False):
     events, stopped = Queue(), Event()
-    Thread(target=capture, args=(events, stopped, debug), daemon=True).start()
+    Thread(target=capture, args=(events, stopped, debug, direct), daemon=True).start()
     seq = 0
     try:
         while True:
@@ -137,7 +192,18 @@ def camera_stream():
     if request.headers.get("Sec-Fetch-Site") != "same-origin" or request.host not in (
             "localhost:5000", "127.0.0.1:5000"):
         return "Local game only", 403
-    return Response(stream(debug=request.args.get("cvdebug") == "1"), mimetype="text/event-stream",
+    mode = request.args.get("mode", "direct")
+    if mode not in ("direct", "forest"):
+        return "Unknown control mode", 400
+    direct = None
+    if mode == "direct":
+        roll = request.args.get("roll", 7, type=int)
+        pitch = request.args.get("pitch", 6, type=int)
+        if not (3 <= roll <= 20 and 3 <= pitch <= 20):
+            return "Angles must be between 3 and 20 degrees", 400
+        direct = DirectCamera(roll, pitch)
+    return Response(stream(direct, request.args.get("cvdebug") == "1"),
+                    mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store"})
 
 

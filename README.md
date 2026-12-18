@@ -14,11 +14,12 @@ py -3.12 -m venv .venv
 
 Open **http://127.0.0.1:5000/** on the same computer. Keep the terminal open. For keyboard-only testing in a clean environment, installing Flask 3.1.2 alone is enough.
 
+- **Direct Camera** is the default. It works without a trained model. In the upper-right menu, open **Sensitivity** to adjust roll (side tilt, default 7°) and pitch (chin up/down, default 6°) independently from 3° to 20°. Lower an angle for smaller movements or raise it if actions fire unintentionally. Return to the main menu to change settings or switch to **Random Forest**.
 - Select **Start Game**. Allow Python camera access in Windows privacy settings. Keep your head upright through the countdown and 15 neutral samples. Keep facing forward until the controller recognizes stable NEUTRAL and the game starts. The preview shows **Ready** when a movement can fire. If calibration stalls, check the preview, lighting and camera permissions, or select **Use arrows**.
 - Tilt toward a shoulder to move one lane. Raise your chin to jump or lower it to slide. Return to neutral before each new action and after losing tracking. Arrow keys also work during play. Every obstacle row has a clear lane.
 - Press **P** or **Escape** to pause or resume. Pause keeps tracking active and ignores actions. Returning to the menu, losing, or leaving the page disconnects the stream. Restart runs calibration again. Stop Flask with **Ctrl+C**.
 - Each meter earns 10 points and each coin earns 50. The browser stores your best score locally. Use the speaker and slider to adjust sound.
-- If vision is unavailable the game reports it and switches to arrows. Check the terminal for import or camera errors. Close other camera apps. The server loads `models/head_gesture_model.joblib` once on demand. Use only a trusted model. Restart Flask after replacing a model.
+- If vision is unavailable the game reports it and switches to arrows. Check the terminal for import or camera errors. Close other camera apps. Only Random Forest mode loads `models/head_gesture_model.joblib` once on demand. Use only a trusted model. Restart Flask after replacing a model.
 
 ### Temporary gesture diagnostics
 
@@ -26,7 +27,7 @@ Open http://127.0.0.1:5000/?cvdebug=1 and the browser console (F12). Compare the
 
 ## How the game works
 
-`GUI/app.py` serves one page and starts a single camera worker for the local event stream. The worker uses `computer_vision.py` to open the camera without a desktop window, calibrate, read features, subtract the neutral angles, predict with the existing two-frame history and call `game_command`. The preview is mirrored and rate-limited. Movement events bypass preview encoding. Frames stay in memory. No images go to an external service.
+`GUI/app.py` serves one page and starts a single camera worker for the local event stream. The worker uses `computer_vision.py` to open the camera without a desktop window, calibrate, read features and subtract the neutral angles. Direct Camera uses the latest roll and pitch with 82% weight and the previous smoothed values with 18%. The axis furthest past its threshold in proportion to that threshold wins. A held gesture fires once. Both angles must return within 68% of their respective limits before another action. Tracking loss also requires returning to this resting zone. Random Forest mode uses the original prediction function, two-frame history and `game_command`. The preview is mirrored and rate-limited. Movement events bypass preview encoding. Frames stay in memory. No images go to an external service.
 
 `GUI/game.js` consumes numbered actions, updates physics in short steps and recycles three-dimensional street sections, coins and hazards. Speed rises from 9 to 15 m/s. Rows are at least 34 m apart, leaving 24 m after a train. The character, models, textures and sky are generated locally. `GUI/index.html` and `GUI/style.css` provide the menu, HUD and overlays.
 

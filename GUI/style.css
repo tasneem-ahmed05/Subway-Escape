@@ -268,3 +268,34 @@ h2 {
     top: 10%;
   }
 }
+#controls {
+  position: absolute;
+  z-index: 3;
+  right: 2vw;
+  top: 2.5vh;
+  padding: .45em;
+  border: 2px solid #bcb9ff9c;
+  border-radius: 1em;
+  background: #160e3bf2;
+  font-size: clamp(13px, 2vh, 21px);
+}
+#mode {
+  cursor: pointer;
+  font: inherit;
+  border: none;
+  color: white;
+  background: #514399;
+  padding: .35em;
+  border-radius: .6em;
+}
+#angles summary, #activeMode {
+  color: #ffda38;
+  padding: .3em;
+}
+#angles summary { cursor: pointer; }
+#angles label, #angles input { display: block; margin: .5em auto; }
+#angles input { width: 10em; }
+#gesture { white-space: pre-line; }
+@media (max-aspect-ratio: 1/1) {
+  #controls { top: 1vh; font-size: 12px; }
+}

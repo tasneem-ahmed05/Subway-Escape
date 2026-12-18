@@ -733,6 +733,7 @@ function disconnect() {
   clearTimeout(timer);
   stream?.close();
   stream = null;
+  $("activeMode").textContent = "";
   traceMove = null;
   $("preview").hidden = $("confidence").hidden = true;
   $("preview").removeAttribute("src");
@@ -814,8 +815,21 @@ document.onvisibilitychange = () => {
 // Opt in for a single local session with /?cvdebug=1. Never log images.
 const cvDebug = new URLSearchParams(location.search).get("cvdebug") === "1";
 let traceMove;
+$("mode").onchange = () => {
+  $("angles").hidden = $("mode").value !== "direct";
+};
+for (const axis of ["roll", "pitch"]) {
+  $(axis).oninput = () => { $(axis + "Value").textContent = $(axis).value + "°"; };
+}
 function connect() {
-  const es = (stream = new EventSource(cvDebug ? "/camera?cvdebug=1" : "/camera"));
+  const params = new URLSearchParams({mode: $("mode").value});
+  if ($("mode").value === "direct") {
+    params.set("roll", $("roll").value);
+    params.set("pitch", $("pitch").value);
+  }
+  if (cvDebug) params.set("cvdebug", "1");
+  $("activeMode").textContent = $("mode").selectedOptions[0].textContent;
+  const es = (stream = new EventSource("/camera?" + params));
   let last = "",
     seq = 0;
   es.onerror = () => {
@@ -829,6 +843,10 @@ function connect() {
       keyboard(data.error);
       return;
     }
+    if (data.frame) {
+      $("preview").hidden = false;
+      $("preview").src = "data:image/jpeg;base64," + data.frame;
+    }
     if (data.status) {
       if (last !== data.status && data.status.startsWith("Get ready")) sound("tick");
       last = data.status;
@@ -836,8 +854,7 @@ function connect() {
       $("info").textContent = "Face forward, head upright. " + last;
       return;
     }
-    // Match Live Camera Test: calibration samples alone do not arm
-    // game_command. Wait for its first stable NEUTRAL before moving.
+    // Both modes must arm at rest before the runner starts.
     if (state === "calibrate") {
       if (data.ready) show("run");
       else $("info").textContent = "Face forward and hold NEUTRAL to start.";
@@ -853,16 +870,14 @@ function connect() {
     } else if (cvDebug && data.command) {
       console.warn("[CV] duplicate or invalid sequence", data.seq);
     }
-    // Preview and confidence rendering cannot block command dispatch.
-    if (data.frame) {
-      $("preview").hidden = false;
-      $("preview").src = "data:image/jpeg;base64," + data.frame;
-    }
-    $("confidence").hidden = false;
-    $("confidence").value = data.confidence;
-    $("gesture").textContent =
-      data.gesture + " · " + Math.round(data.confidence * 100) + "% · " +
-      (data.ready ? "Ready" : "Return to NEUTRAL");
+    const forest = data.confidence !== undefined;
+    $("confidence").hidden = !forest;
+    if (forest) $("confidence").value = data.confidence;
+    const reading = forest
+      ? Math.round(data.confidence * 100) + "%"
+      : data.roll === undefined ? "" : "Roll " + data.roll + "° · Pitch " + data.pitch + "°";
+    $("gesture").textContent = [data.gesture, reading,
+      data.ready ? "Ready" : "Return to NEUTRAL"].filter(Boolean).join("\n");
   };
 }
 menu();
