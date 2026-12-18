@@ -733,6 +733,7 @@ function disconnect() {
   clearTimeout(timer);
   stream?.close();
   stream = null;
+  traceMove = null;
   $("preview").hidden = $("confidence").hidden = true;
   $("preview").removeAttribute("src");
 }
@@ -810,11 +811,15 @@ onpagehide = menu;
 document.onvisibilitychange = () => {
   if (document.hidden && state === "run") pause();
 };
+// Opt in for a single local session with /?cvdebug=1. Never log images.
+const cvDebug = new URLSearchParams(location.search).get("cvdebug") === "1";
+let traceMove;
 function connect() {
-  const es = (stream = new EventSource("/camera"));
+  const es = (stream = new EventSource(cvDebug ? "/camera?cvdebug=1" : "/camera"));
   let last = "",
     seq = 0;
   es.onerror = () => {
+    if (cvDebug) console.warn("[CV] stream closed", es.readyState);
     if (stream === es) keyboard("Camera connection unavailable.");
   };
   es.onmessage = (e) => {
@@ -824,10 +829,6 @@ function connect() {
       keyboard(data.error);
       return;
     }
-    if (data.frame) {
-      $("preview").hidden = false;
-      $("preview").src = "data:image/jpeg;base64," + data.frame;
-    }
     if (data.status) {
       if (last !== data.status && data.status.startsWith("Get ready")) sound("tick");
       last = data.status;
@@ -835,14 +836,33 @@ function connect() {
       $("info").textContent = "Face forward, head upright. " + last;
       return;
     }
-    if (state === "calibrate") show("run");
-    $("confidence").hidden = false;
-    $("confidence").value = data.confidence;
-    $("gesture").textContent = data.gesture + " · " + Math.round(data.confidence * 100) + "%";
-    if (data.seq > seq) {
+    // Match Live Camera Test: calibration samples alone do not arm
+    // game_command. Wait for its first stable NEUTRAL before moving.
+    if (state === "calibrate") {
+      if (data.ready) show("run");
+      else $("info").textContent = "Face forward and hold NEUTRAL to start.";
+    }
+    if (cvDebug && !data.frame) console.log("[CV received]", JSON.stringify(data), state);
+    if (data.command && data.seq > seq) {
       seq = data.seq;
       action(data.command);
+      if (cvDebug) {
+        console.log("[CV action]", seq, data.command, state, "lane", lane, "jump", jump, "slide", slide);
+        if (state === "run") traceMove = seq;
+      }
+    } else if (cvDebug && data.command) {
+      console.warn("[CV] duplicate or invalid sequence", data.seq);
     }
+    // Preview and confidence rendering cannot block command dispatch.
+    if (data.frame) {
+      $("preview").hidden = false;
+      $("preview").src = "data:image/jpeg;base64," + data.frame;
+    }
+    $("confidence").hidden = false;
+    $("confidence").value = data.confidence;
+    $("gesture").textContent =
+      data.gesture + " · " + Math.round(data.confidence * 100) + "% · " +
+      (data.ready ? "Ready" : "Return to NEUTRAL");
   };
 }
 menu();
@@ -872,6 +892,10 @@ function loop(now) {
         "</small>";
     }
     animate(dt);
+    if (traceMove && dt > 0) {
+      console.log("[CV pose]", traceMove, "x", hero.position.x, "y", hero.position.y, "hips", hips.position.y);
+      traceMove = null;
+    }
   }
   requestAnimationFrame(loop);
 }

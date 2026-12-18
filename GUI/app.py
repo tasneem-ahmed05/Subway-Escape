@@ -32,7 +32,7 @@ def assets(name):
     return send_from_directory(ROOT / "GUI" / "assets", name)
 
 
-def capture(events, stopped):
+def capture(events, stopped, debug):
     global model
     if not camera.acquire(timeout=2):
         events.put(dict(error="Camera busy."))
@@ -49,14 +49,13 @@ def capture(events, stopped):
             model.n_jobs = 1
         last = 0
 
-        def publish(frame, command=None, **data):
+        def publish(frame, **data):
             nonlocal last
             if stopped.is_set():
                 return -1
-            # Actions bypass the preview rate limit and JPEG encoding.
-            if command and command != "RUN":
-                events.put(dict(command=command, **data))
-            elif monotonic() - last >= .08:
+            # Only camera previews are disposable. Control transitions have
+            # their own messages, independent of JPEG timing and queue depth.
+            if monotonic() - last >= .08:
                 last = monotonic()
                 small = cv.cv2.resize(cv.cv2.flip(frame, 1), (192, 144))
                 ok, jpeg = cv.cv2.imencode(".jpg", small, [cv.cv2.IMWRITE_JPEG_QUALITY, 72])
@@ -75,6 +74,8 @@ def capture(events, stopped):
                 return
             history = deque(maxlen=2)
             ready = False
+            previous = None
+            frame_id = 0
             while not stopped.is_set():
                 frame, _, features = cv.read_frame(cap, mesh)
                 if features is None:
@@ -83,8 +84,23 @@ def capture(events, stopped):
                     features[:3] -= neutral
                 gesture, confidence = cv.predict_gesture(model, features, history)
                 command, ready = cv.game_command(gesture, ready)
-                publish(frame, command, gesture=gesture or (
-                    "No face" if features is None else "Tracking"), confidence=confidence)
+                frame_id += 1
+                label = str(gesture) if gesture is not None else (
+                    "No face" if features is None else "Tracking")
+                state = dict(gesture=label, confidence=float(confidence),
+                             ready=ready, frame_id=frame_id)
+                if debug:
+                    print(f"[CV prediction] frame={frame_id} gesture={label} "
+                          f"confidence={confidence:.3f} ready={ready} command={command}",
+                          flush=True)
+                # RUN arms controls, including the first time after calibration.
+                # Never let a preview throttle suppress this transition.
+                if command and command != "RUN":
+                    events.put(dict(command=command, **state))
+                elif previous != (label, ready):
+                    events.put(state)
+                previous = (label, ready)
+                publish(frame, **state)
     except Exception:
         app.logger.exception("Vision unavailable")
         events.put(dict(error="Check camera, model and Python dependencies."))
@@ -93,9 +109,9 @@ def capture(events, stopped):
         events.put(None)
 
 
-def stream():
+def stream(debug=False):
     events, stopped = Queue(), Event()
-    Thread(target=capture, args=(events, stopped), daemon=True).start()
+    Thread(target=capture, args=(events, stopped, debug), daemon=True).start()
     seq = 0
     try:
         while True:
@@ -109,6 +125,8 @@ def stream():
             if "command" in item:
                 seq += 1
                 item["seq"] = seq
+            if debug and "frame" not in item:
+                print("[CV SSE]", item, flush=True)
             yield f"data: {json.dumps(item)}\n\n"
     finally:
         stopped.set()
@@ -119,7 +137,7 @@ def camera_stream():
     if request.headers.get("Sec-Fetch-Site") != "same-origin" or request.host not in (
             "localhost:5000", "127.0.0.1:5000"):
         return "Local game only", 403
-    return Response(stream(), mimetype="text/event-stream",
+    return Response(stream(debug=request.args.get("cvdebug") == "1"), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store"})
 
 

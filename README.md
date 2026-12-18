@@ -14,11 +14,15 @@ py -3.12 -m venv .venv
 
 Open **http://127.0.0.1:5000/** on the same computer. Keep the terminal open. For keyboard-only testing in a clean environment, installing Flask 3.1.2 alone is enough.
 
-- Select **Start Game**. Allow Python camera access in Windows privacy settings. Keep your head upright through the countdown and 15 neutral samples. Gameplay starts automatically. If calibration stalls, check the preview, lighting and camera permissions, or select **Use arrows**.
+- Select **Start Game**. Allow Python camera access in Windows privacy settings. Keep your head upright through the countdown and 15 neutral samples. Keep facing forward until the controller recognizes stable NEUTRAL and the game starts. The preview shows **Ready** when a movement can fire. If calibration stalls, check the preview, lighting and camera permissions, or select **Use arrows**.
 - Tilt toward a shoulder to move one lane. Raise your chin to jump or lower it to slide. Return to neutral before each new action and after losing tracking. Arrow keys also work during play. Every obstacle row has a clear lane.
 - Press **P** or **Escape** to pause or resume. Pause keeps tracking active and ignores actions. Returning to the menu, losing, or leaving the page disconnects the stream. Restart runs calibration again. Stop Flask with **Ctrl+C**.
 - Each meter earns 10 points and each coin earns 50. The browser stores your best score locally. Use the speaker and slider to adjust sound.
 - If vision is unavailable the game reports it and switches to arrows. Check the terminal for import or camera errors. Close other camera apps. The server loads `models/head_gesture_model.joblib` once on demand. Use only a trusted model. Restart Flask after replacing a model.
+
+### Temporary gesture diagnostics
+
+Open http://127.0.0.1:5000/?cvdebug=1 and the browser console (F12). Compare the Python terminal's `[CV prediction]` and `[CV SSE]` messages with `[CV received]`, `[CV action]` and `[CV pose]` in the console. Match predictions by frame ID and movements by sequence number. A movement consumes readiness, so its own message shows ready=false. Hold neutral until Ready returns. The next rendered pose shows horizontal position, jump height and hip height. Diagnostics exclude images. Reload the plain URL to disable them.
 
 ## How the game works
 
