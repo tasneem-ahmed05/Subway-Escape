@@ -571,15 +571,18 @@ function action(a) {
     jump = 0.99;
     slide = 0;
     sound("jump");
+    return true;
   }
   if (a === "SLIDE" && !jump && !slide) {
     slide = 0.92;
     sound("slide");
+    return true;
   }
   const old = lane;
   if (a === "MOVE_LEFT") lane = Math.max(-1, lane - 1);
   if (a === "MOVE_RIGHT") lane = Math.min(1, lane + 1);
   if (old !== lane) sound("shift");
+  return old !== lane;
 }
 const arrows = { ArrowLeft: "MOVE_LEFT", ArrowRight: "MOVE_RIGHT", ArrowUp: "JUMP", ArrowDown: "SLIDE" };
 onkeydown = (e) => {
@@ -817,8 +820,8 @@ const cvDebug = new URLSearchParams(location.search).get("cvdebug") === "1";
 let traceMove;
 const headTips = $("tips").innerHTML;
 $("mode").onchange = () => {
-  $("tips").innerHTML = $("mode").value === "finger"
-    ? "Point <b>← →</b> Move <b>↑</b> Jump <b>↓</b> Slide · Bend to reset"
+  $("tips").innerHTML = $("mode").value === "hand"
+    ? "Index <b>→</b> Right · Index + middle <b>←</b> Left<br>Open palm <b>↑</b> Jump · Fist <b>↓</b> Slide"
     : headTips;
   $("angles").hidden = $("mode").value !== "direct";
 };
@@ -835,7 +838,7 @@ function connect() {
   if (cvDebug) params.set("cvdebug", "1");
   $("activeMode").textContent = $("mode").selectedOptions[0].textContent;
   const es = (stream = new EventSource("/camera?" + params));
-  let last = "",
+  let lastCommand = "—", last = "",
     seq = 0;
   es.onerror = () => {
     if (cvDebug) console.warn("[CV] stream closed", es.readyState);
@@ -859,23 +862,28 @@ function connect() {
       $("info").textContent = "Face forward, head upright. " + last;
       return;
     }
-    // All modes must arm at rest before the runner starts.
+    // Hand mode starts as soon as tracking is available.
     if (state === "calibrate") {
       if (data.ready) show("run");
-      else $("info").textContent = params.get("mode") === "finger"
-        ? "Show your hand and bend your index finger to start."
+      else $("info").textContent = params.get("mode") === "hand"
+        ? "Show either hand to start."
         : "Face forward and hold NEUTRAL to start.";
     }
     if (cvDebug && !data.frame) console.log("[CV received]", JSON.stringify(data), state);
     if (data.command && data.seq > seq) {
       seq = data.seq;
-      action(data.command);
+      if (action(data.command)) lastCommand = data.command;
       if (cvDebug) {
         console.log("[CV action]", seq, data.command, state, "lane", lane, "jump", jump, "slide", slide);
         if (state === "run") traceMove = seq;
       }
     } else if (cvDebug && data.command) {
       console.warn("[CV] duplicate or invalid sequence", data.seq);
+    }
+    if (params.get("mode") === "hand") {
+      $("confidence").hidden = true;
+      $("gesture").textContent = data.gesture + "\nLast action: " + lastCommand;
+      return;
     }
     const forest = data.confidence !== undefined;
     $("confidence").hidden = !forest;
@@ -884,8 +892,7 @@ function connect() {
       ? Math.round(data.confidence * 100) + "%"
       : data.roll === undefined ? "" : "Roll " + data.roll + "° · Pitch " + data.pitch + "°";
     $("gesture").textContent = [data.gesture, reading,
-      data.ready ? "Ready" : params.get("mode") === "finger"
-        ? "Bend index to reset" : "Return to NEUTRAL"].filter(Boolean).join("\n");
+      data.ready ? "Ready" : "Return to NEUTRAL"].filter(Boolean).join("\n");
   };
 }
 menu();

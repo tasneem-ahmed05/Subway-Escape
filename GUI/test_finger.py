@@ -1,56 +1,63 @@
-import unittest
+"""Run from the repository root with python -m unittest GUI.test_finger."""
+from itertools import product
 from types import SimpleNamespace
+import unittest
 
-from GUI.finger import IndexFinger
-
-
-def hand(dx, dy, dz=0, bent=False):
-    # Raw camera pixels on a non-square frame, with a fixed knuckle.
-    points = [None] * 5
-    for step in (0, 1, 2, 1 if bent else 3):
-        points.append(SimpleNamespace(x=(320 + step * dx) / 640,
-                                      y=(240 + step * dy) / 480,
-                                      z=step * dz / 640))
-    return SimpleNamespace(landmark=points)
+from GUI.finger import HandGesture, recognize
 
 
-class FingerTest(unittest.TestCase):
-    def setUp(self):
-        self.control = IndexFinger()
+def hand(mask, mirror=1, rotate=False):
+    points = [(0, 0, 0), (-1, 1, 0), (-2, 2, 0)]
+    points += [(-3, 3, 0), (-4, 4, 0)] if mask[0] else [(-1, 3, 1), (0, 3, 1)]
+    for x, raised in zip((-1.5, -.5, .5, 1.5), mask[1:]):
+        points += [(x, 4, 0), (x, 5, 0)]
+        points += [(x, 6, 0), (x, 7, 0)] if raised else [(x, 5, 1), (x, 4, 1)]
+    if rotate:
+        points = [(-y, x, z) for x, y, z in points]
+    return SimpleNamespace(landmark=[
+        SimpleNamespace(x=10 + mirror*x, y=y, z=z) for x, y, z in points
+    ])
 
-    def read(self, sample):
-        return self.control.update(sample, 640, 480)[0]
 
-    def arm(self):
-        for _ in range(2):
-            self.assertIsNone(self.read(hand(0, -12, bent=True)))
-        self.assertTrue(self.control.ready)
+ACTIONS = {
+    (0, 1, 0, 0, 0): "MOVE_RIGHT",
+    (0, 1, 1, 0, 0): "MOVE_LEFT",
+    (1, 1, 1, 1, 1): "JUMP",
+    (0, 0, 0, 0, 0): "SLIDE",
+}
 
-    def test_mirrored_actions_and_release(self):
-        for dx, dy, action in [(12, 0, "MOVE_LEFT"), (-12, 0, "MOVE_RIGHT"),
-                               (0, -12, "JUMP"), (0, 12, "SLIDE")]:
-            self.arm()
-            self.assertEqual(self.read(hand(dx, dy)), action)
-            self.assertIsNone(self.read(hand(dx, dy)))
-            self.assertIsNone(self.read(hand(12, 12)))
-            self.assertIsNone(self.read(hand(0, -12)))
-            self.assertIsNone(self.read(hand(0, -12, bent=True)))
-            self.assertIsNone(self.read(hand(dx, dy)))
 
-    def test_ambiguous_input_and_tracking_loss(self):
-        self.assertIsNone(self.read(hand(12, 0)))
-        self.arm()
-        for sample in (hand(12, 11), hand(2, 0, 20), hand(0, 0)):
-            self.assertIsNone(self.read(sample))
-            self.assertTrue(self.control.ready)
-        self.assertIsNone(self.read(None))
-        self.assertIsNone(self.read(None))
-        self.assertIsNone(self.read(hand(12, 0)))
-        self.assertFalse(self.control.ready)
+class Gestures(unittest.TestCase):
+    def test_all_finger_combinations(self):
+        for mask in product((0, 1), repeat=5):
+            for mirror, rotate in product((-1, 1), (False, True)):
+                self.assertEqual(recognize(hand(mask, mirror, rotate))[1], ACTIONS.get(mask))
+        self.assertEqual(recognize(None), ("NEUTRAL", None))
 
-    def test_single_dropped_frame_preserves_latch(self):
-        self.arm()
-        self.assertIsNone(self.read(None))
-        self.assertEqual(self.read(hand(0, 12)), "SLIDE")
-        self.assertIsNone(self.read(None))
-        self.assertIsNone(self.read(hand(0, 12)))
+    def test_curled_tip_with_shallow_pip_bend(self):
+        # A side-on fist can have a shallow estimated ring finger bend.
+        fist = hand((0, 0, 0, 0, 0))
+        fist.landmark[15].y = 5.85
+        fist.landmark[15].z = .53
+        self.assertEqual(recognize(fist)[1], "SLIDE")
+
+    def test_direct_transitions_and_holds(self):
+        for first, second in product(ACTIONS, repeat=2):
+            control = HandGesture()
+            frames = [hand(first)] * 6 + [hand(second)] * 6
+            actual = [control.update(frame)[0] for frame in frames]
+            expected = [None] * 12
+            expected[1] = ACTIONS[first]
+            if first != second:
+                expected[7] = ACTIONS[second]
+            self.assertEqual(actual, expected)
+
+    def test_noise_and_release(self):
+        control = HandGesture()
+        index, two, palm, fist = map(hand, ACTIONS)
+        for release in (None, hand((0, 0, 1, 0, 0))):
+            frames = [index, index, None, index, index, fist, two, palm,
+                      index, index, release, release, index, index]
+            actual = [control.update(frame)[0] for frame in frames]
+            self.assertEqual(actual, [None, "MOVE_RIGHT"] + [None]*11 + ["MOVE_RIGHT"])
+            control = HandGesture()

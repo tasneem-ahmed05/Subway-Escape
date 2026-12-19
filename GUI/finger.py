@@ -1,69 +1,69 @@
-"""Index direction in mirrored preview coordinates."""
+"""Static poses from MediaPipe Hands' metric 3D landmarks."""
 from contextlib import contextmanager
-from math import dist, hypot
+from math import dist
+
+POSES = {
+    # Thumb, index, middle, ring, pinky
+    (False, True, False, False, False): ("Index", "MOVE_RIGHT"),
+    (False, True, True, False, False): ("Index + middle", "MOVE_LEFT"),
+    (True,) * 5: ("Open palm", "JUMP"),
+    (False,) * 5: ("Closed fist", "SLIDE"),
+}
+NEUTRAL = ("NEUTRAL", None)
 
 
-class IndexFinger:
+def angle_cos(a, b, c):
+    ab, bc = dist(a, b), dist(b, c)
+    if not ab or not bc:
+        return float("nan")
+    return (ab * ab + bc * bc - dist(a, c) ** 2) / (2 * ab * bc)
+
+
+def finger_state(wrist, base, pip, dip, tip):
+    # Require both joints to be straight and the tip beyond the knuckle.
+    # Leave partially curled fingers unclassified during transitions.
+    bend = angle_cos(base, pip, dip)
+    reach = dist(wrist, tip) - dist(wrist, pip)
+    if bend < -.82 and angle_cos(pip, dip, tip) < -.75 and reach > .5 * dist(pip, tip):
+        return True
+    if (bend > -.80 and reach < .25 * dist(pip, tip)) or (bend > -.92 and reach < 0):
+        return False
+    return None
+
+
+def recognize(hand):
+    if hand is None or len(hand.landmark) != 21:
+        return NEUTRAL
+    p = [(v.x, v.y, v.z) for v in hand.landmark]
+    width = dist(p[5], p[17])
+    if not width:
+        return NEUTRAL
+    # Thumb opposition differs from finger curl. Check separation from
+    # the far edge of the hand even when the folded thumb's IP is straight.
+    span = dist(p[4], p[17]) / width
+    if span > 1.25 and angle_cos(*p[2:5]) < -.65:
+        thumb = True
+    elif span < 1.18:
+        thumb = False
+    else:
+        return NEUTRAL
+    fingers = tuple(finger_state(p[0], *p[i:i+4]) for i in (5, 9, 13, 17))
+    return POSES.get((thumb, *fingers), NEUTRAL)
+
+
+class HandGesture:
     def __init__(self):
-        self.reset()
+        self.previous = self.held = NEUTRAL
 
-    def reset(self):
-        self.missing = False
-        self.ready = False
-        self.previous = None
-        self.bent_frames = 0
-
-    def update(self, hand, width, height):
-        if hand is None:
-            # Allow one dropped frame during fast movement without rearming.
-            armed = self.ready and not self.missing
-            self.reset()
-            self.missing = True
-            self.ready = armed
-            return None, dict(gesture="No hand", ready=False)
-        self.missing = False
-
-        # MediaPipe depth has the same scale as x. Compare chord to path
-        # length so extension is independent of hand size and camera distance.
-        points = [(p.x * width, p.y * height, p.z * width)
-                  for p in hand.landmark[5:9]]
-        length = sum(dist(a, b) for a, b in zip(points, points[1:]))
-        base, tip = points[0], points[-1]
-        extension = dist(base, tip) / length if length else 0
+    def update(self, hand):
+        pose = recognize(hand)
         command = None
-        if length and extension <= .93:
-            self.previous = None
-            self.bent_frames += 1
-            if self.bent_frames >= 2:
-                self.ready = True
-            label = "NEUTRAL"
-        else:
-            self.bent_frames = 0
-            # Tracker input is unflipped. Mirror x once, as in the preview.
-            x, y = base[0] - tip[0], tip[1] - base[1]
-            label = "Unclear"
-            if extension < .97 or hypot(x, y) < .45 * length:
-                self.previous = None
-            else:
-                x, y = x / length, y / length
-                current = x, y
-                if self.previous:
-                    x = .85 * x + .15 * self.previous[0]
-                    y = .85 * y + .15 * self.previous[1]
-                self.previous = current
-                # Neither diagonals nor changes of direction rearm a hold.
-                if abs(x) > 1.5 * abs(y):
-                    label = "LEFT" if x < 0 else "RIGHT"
-                elif abs(y) > 1.5 * abs(x):
-                    label = "UP" if y < 0 else "DOWN"
-                else:
-                    label = "Diagonal"
-                if self.ready:
-                    command = {"LEFT": "MOVE_LEFT", "RIGHT": "MOVE_RIGHT",
-                               "UP": "JUMP", "DOWN": "SLIDE"}.get(label)
-                    if command:
-                        self.ready = False
-        return command, dict(gesture=label, ready=self.ready)
+        # Confirm changes (including release) on the second matching frame.
+        if pose == self.previous and pose != self.held:
+            self.held = pose
+            command = pose[1]
+        self.previous = pose
+        return command, dict(gesture=pose[0], ready=hand is not None)
 
 
 @contextmanager
@@ -77,7 +77,7 @@ def hand_feed():
             raise RuntimeError("Cannot open webcam")
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        with mp.solutions.hands.Hands(max_num_hands=1, model_complexity=0) as hands:
+        with mp.solutions.hands.Hands(max_num_hands=1, model_complexity=1) as hands:
             yield cap, hands
     finally:
         cap.release()
@@ -90,7 +90,8 @@ def read_hand(cap, hands):
     if not ok:
         raise RuntimeError("Cannot read webcam")
     result = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-    return frame, (result.multi_hand_landmarks or [None])[0]
+    return (frame, (result.multi_hand_landmarks or [None])[0],
+            (result.multi_hand_world_landmarks or [None])[0])
 
 
 def draw_hand(image, hand):

@@ -12,7 +12,7 @@ from flask import Flask, Response, request, send_from_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from GUI.finger import IndexFinger, draw_hand, hand_feed, read_hand
+from GUI.finger import HandGesture, draw_hand, hand_feed, read_hand
 
 app = Flask(__name__, static_folder=None)
 camera = Lock()
@@ -89,7 +89,7 @@ def capture(events, stopped, debug, controller):
             events.put(dict(error="Gesture model unavailable."))
             return
         import cv2
-        finger = isinstance(controller, IndexFinger)
+        finger = isinstance(controller, HandGesture)
         if not finger:
             import computer_vision as cv
         if controller is None and model is None:
@@ -141,9 +141,8 @@ def capture(events, stopped, debug, controller):
             frame_id = 0
             while not stopped.is_set():
                 if finger:
-                    frame, points = read_hand(cap, tracker)
-                    height, width = frame.shape[:2]
-                    command, state = controller.update(points, width, height)
+                    frame, points, world = read_hand(cap, tracker)
+                    command, state = controller.update(world)
                 else:
                     frame, points, features = cv.read_frame(cap, tracker)
                     if features is not None:
@@ -205,10 +204,10 @@ def camera_stream():
     if request.headers.get("Sec-Fetch-Site") != "same-origin" or request.host not in (
             "localhost:5000", "127.0.0.1:5000"):
         return "Local game only", 403
-    mode = request.args.get("mode", "finger")
-    if mode not in ("finger", "direct", "forest"):
+    mode = request.args.get("mode", "hand")
+    if mode not in ("hand", "direct", "forest"):
         return "Unknown control mode", 400
-    controller = IndexFinger() if mode == "finger" else None
+    controller = HandGesture() if mode == "hand" else None
     if mode == "direct":
         roll = request.args.get("roll", 7, type=int)
         pitch = request.args.get("pitch", 6, type=int)
