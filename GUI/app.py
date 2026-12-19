@@ -35,45 +35,38 @@ def assets(name):
 
 
 class DirectCamera:
-    """One action per excursion from the calibrated resting pose."""
+    """React on the first qualifying frame after calibration."""
 
     def __init__(self, roll, pitch):
         self.limits = (roll, pitch)
-        self.filtered = self.held = None
-        self.ready = False
+        self.held = None
 
     def update(self, features):
         if features is None:
-            self.filtered = self.held = None
-            self.ready = False
+            # Keep the latch through tracking gaps to avoid repeating a hold.
             return None, dict(gesture="No face", ready=False)
 
-        # Current frame dominates. No dwell timer or classifier history.
-        angles = tuple(map(float, features[:2]))
-        if self.filtered is None:
-            self.filtered = angles
-        else:
-            self.filtered = tuple(.82 * new + .18 * old
-                                  for new, old in zip(angles, self.filtered))
-        roll, pitch = self.filtered
+        roll, pitch = map(float, features[:2])
         x, y = roll / self.limits[0], pitch / self.limits[1]
         strength = max(abs(x), abs(y))
         command = None
-        # Release before exact neutral. No repeat while holding a tilt.
-        if strength <= .68:
-            self.ready = True
+        if strength <= .5:
             self.held = None
-        elif self.ready and strength >= 1:
-            # Unmirrored solvePnP angles: positive roll left, positive pitch up.
-            if abs(x) >= abs(y):
-                self.held = "LEFT" if x > 0 else "RIGHT"
-                command = "MOVE_" + self.held
+        elif strength >= 1:
+            # Near a diagonal, keep the active axis until the other clearly wins.
+            horizontal = abs(x) >= abs(y)
+            if self.held and abs(abs(x) - abs(y)) < .2:
+                horizontal = self.held in ("LEFT", "RIGHT")
+            if horizontal:
+                pose = "LEFT" if x > 0 else "RIGHT"
+                action = "MOVE_" + pose
             else:
-                self.held = "UP" if y > 0 else "DOWN"
-                command = "JUMP" if y > 0 else "SLIDE"
-            self.ready = False
-        label = self.held or ("NEUTRAL" if self.ready else "Center head")
-        return command, dict(gesture=label, ready=self.ready,
+                pose = "UP" if y > 0 else "DOWN"
+                action = "JUMP" if y > 0 else "SLIDE"
+            if pose != self.held and abs(x if horizontal else y) >= 1:
+                self.held = pose
+                command = action
+        return command, dict(gesture=self.held or "NEUTRAL", ready=True,
                              roll=round(roll, 1), pitch=round(pitch, 1))
 
 
@@ -209,8 +202,8 @@ def camera_stream():
         return "Unknown control mode", 400
     controller = HandGesture() if mode == "hand" else None
     if mode == "direct":
-        roll = request.args.get("roll", 7, type=int)
-        pitch = request.args.get("pitch", 6, type=int)
+        roll = request.args.get("roll", 3, type=int)
+        pitch = request.args.get("pitch", 3, type=int)
         if not (3 <= roll <= 20 and 3 <= pitch <= 20):
             return "Angles must be between 3 and 20 degrees", 400
         controller = DirectCamera(roll, pitch)

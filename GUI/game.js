@@ -892,7 +892,7 @@ function connect() {
       ? Math.round(data.confidence * 100) + "%"
       : data.roll === undefined ? "" : "Roll " + data.roll + "° · Pitch " + data.pitch + "°";
     $("gesture").textContent = [data.gesture, reading,
-      data.ready ? "Ready" : "Return to NEUTRAL"].filter(Boolean).join("\n");
+      data.ready ? "Ready" : forest ? "Return to NEUTRAL" : "Show your face"].filter(Boolean).join("\n");
   };
 }
 menu();
