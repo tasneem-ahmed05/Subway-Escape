@@ -15,11 +15,12 @@
     </div>
     <main>
       <section id="controls">
-        <select id="mode" aria-label="Head control mode">
+        <select id="mode" aria-label="Control mode">
+          <option value="finger">Index Finger Direction</option>
           <option value="direct">Direct Camera</option>
           <option value="forest">Random Forest</option>
         </select>
-        <details id="angles">
+        <details id="angles" hidden>
           <summary>Sensitivity</summary>
           <label>Roll <output id="rollValue">7°</output>
             <input type="range" id="roll" min="3" max="20" value="7" />
@@ -33,7 +34,7 @@
       <h1><span data-label="Subway">Subway</span><span data-label="Escape AI">Escape AI</span></h1>
       <footer>
         <button class="primary" id="start">START GAME</button>
-        <div class="tips"><b>← →</b> Tilt to shoulder <b>↑</b> Chin up <b>↓</b> Chin down</div>
+        <div class="tips" id="tips"><b>← →</b> Tilt to shoulder <b>↑</b> Chin up <b>↓</b> Chin down</div>
       </footer>
     </main>
     <section id="hud">

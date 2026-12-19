@@ -12,6 +12,8 @@ from flask import Flask, Response, request, send_from_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from GUI.finger import IndexFinger, draw_hand, hand_feed, read_hand
+
 app = Flask(__name__, static_folder=None)
 camera = Lock()
 model = None
@@ -75,7 +77,7 @@ class DirectCamera:
                              roll=round(roll, 1), pitch=round(pitch, 1))
 
 
-def capture(events, stopped, debug, direct):
+def capture(events, stopped, debug, controller):
     global model
     if not camera.acquire(timeout=2):
         events.put(dict(error="Camera busy."))
@@ -83,11 +85,14 @@ def capture(events, stopped, debug, direct):
     try:
         if stopped.is_set():
             return
-        if direct is None and not (ROOT / "models/head_gesture_model.joblib").is_file():
+        if controller is None and not (ROOT / "models/head_gesture_model.joblib").is_file():
             events.put(dict(error="Gesture model unavailable."))
             return
-        import computer_vision as cv
-        if direct is None and model is None:
+        import cv2
+        finger = isinstance(controller, IndexFinger)
+        if not finger:
+            import computer_vision as cv
+        if controller is None and model is None:
             model = cv.load_model()["model"]
             model.n_jobs = 1
         last = 0
@@ -100,8 +105,10 @@ def capture(events, stopped, debug, direct):
             # their own messages, independent of JPEG timing and queue depth.
             if monotonic() - last >= .08:
                 last = monotonic()
-                small = cv.cv2.resize(frame, (240, 180))
-                if points is not None:
+                small = cv2.resize(frame, (240, 180))
+                if finger and points is not None:
+                    draw_hand(small, points)
+                elif points is not None:
                     # Only draw on the preview, never on the tracker input.
                     h, w = frame.shape[:2]
                     xy = points[:, :2] * [240 / w, 180 / h]
@@ -110,10 +117,10 @@ def capture(events, stopped, debug, direct):
                     small[pixels[:, 1], pixels[:, 0]] = (80, 255, 120)
                     for i in cv.POSE_IDS:
                         if valid[i]:
-                            cv.cv2.circle(small, tuple(xy[i].astype(int)), 2,
-                                          (40, 255, 255), -1)
-                small = cv.cv2.flip(small, 1)
-                ok, jpeg = cv.cv2.imencode(".jpg", small, [cv.cv2.IMWRITE_JPEG_QUALITY, 72])
+                            cv2.circle(small, tuple(xy[i].astype(int)), 2,
+                                       (40, 255, 255), -1)
+                small = cv2.flip(small, 1)
+                ok, jpeg = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 72])
                 if ok and events.qsize() < 2:
                     events.put(dict(frame=base64.b64encode(jpeg).decode(), **data))
             return 0
@@ -123,28 +130,34 @@ def capture(events, stopped, debug, direct):
 
         if stopped.is_set():
             return
-        with cv.camera_feed(desktop=False) as (cap, mesh):
-            neutral = cv.calibrate(cap, mesh, display=preview)
-            if neutral is None:
+        feed = hand_feed() if finger else cv.camera_feed(desktop=False)
+        with feed as (cap, tracker):
+            neutral = None if finger else cv.calibrate(cap, tracker, display=preview)
+            if not finger and neutral is None:
                 return
             history = deque(maxlen=2)
             ready = False
             previous = None
             frame_id = 0
             while not stopped.is_set():
-                frame, points, features = cv.read_frame(cap, mesh)
-                if features is not None:
-                    features[:3] -= neutral
-                if direct is not None:
-                    command, state = direct.update(features)
+                if finger:
+                    frame, points = read_hand(cap, tracker)
+                    height, width = frame.shape[:2]
+                    command, state = controller.update(points, width, height)
                 else:
-                    if features is None:
-                        ready = False
-                    gesture, confidence = cv.predict_gesture(model, features, history)
-                    command, ready = cv.game_command(gesture, ready)
-                    label = str(gesture) if gesture is not None else (
-                        "No face" if features is None else "Tracking")
-                    state = dict(gesture=label, confidence=float(confidence), ready=ready)
+                    frame, points, features = cv.read_frame(cap, tracker)
+                    if features is not None:
+                        features[:3] -= neutral
+                    if controller is not None:
+                        command, state = controller.update(features)
+                    else:
+                        if features is None:
+                            ready = False
+                        gesture, confidence = cv.predict_gesture(model, features, history)
+                        command, ready = cv.game_command(gesture, ready)
+                        label = str(gesture) if gesture is not None else (
+                            "No face" if features is None else "Tracking")
+                        state = dict(gesture=label, confidence=float(confidence), ready=ready)
                 frame_id += 1
                 state["frame_id"] = frame_id
                 transition = (state["gesture"], state["ready"])
@@ -164,9 +177,9 @@ def capture(events, stopped, debug, direct):
         events.put(None)
 
 
-def stream(direct, debug=False):
+def stream(controller, debug=False):
     events, stopped = Queue(), Event()
-    Thread(target=capture, args=(events, stopped, debug, direct), daemon=True).start()
+    Thread(target=capture, args=(events, stopped, debug, controller), daemon=True).start()
     seq = 0
     try:
         while True:
@@ -192,17 +205,17 @@ def camera_stream():
     if request.headers.get("Sec-Fetch-Site") != "same-origin" or request.host not in (
             "localhost:5000", "127.0.0.1:5000"):
         return "Local game only", 403
-    mode = request.args.get("mode", "direct")
-    if mode not in ("direct", "forest"):
+    mode = request.args.get("mode", "finger")
+    if mode not in ("finger", "direct", "forest"):
         return "Unknown control mode", 400
-    direct = None
+    controller = IndexFinger() if mode == "finger" else None
     if mode == "direct":
         roll = request.args.get("roll", 7, type=int)
         pitch = request.args.get("pitch", 6, type=int)
         if not (3 <= roll <= 20 and 3 <= pitch <= 20):
             return "Angles must be between 3 and 20 degrees", 400
-        direct = DirectCamera(roll, pitch)
-    return Response(stream(direct, request.args.get("cvdebug") == "1"),
+        controller = DirectCamera(roll, pitch)
+    return Response(stream(controller, request.args.get("cvdebug") == "1"),
                     mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store"})
 

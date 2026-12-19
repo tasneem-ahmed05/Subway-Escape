@@ -815,9 +815,14 @@ document.onvisibilitychange = () => {
 // Opt in for a single local session with /?cvdebug=1. Never log images.
 const cvDebug = new URLSearchParams(location.search).get("cvdebug") === "1";
 let traceMove;
+const headTips = $("tips").innerHTML;
 $("mode").onchange = () => {
+  $("tips").innerHTML = $("mode").value === "finger"
+    ? "Point <b>← →</b> Move <b>↑</b> Jump <b>↓</b> Slide · Bend to reset"
+    : headTips;
   $("angles").hidden = $("mode").value !== "direct";
 };
+$("mode").onchange();
 for (const axis of ["roll", "pitch"]) {
   $(axis).oninput = () => { $(axis + "Value").textContent = $(axis).value + "°"; };
 }
@@ -854,10 +859,12 @@ function connect() {
       $("info").textContent = "Face forward, head upright. " + last;
       return;
     }
-    // Both modes must arm at rest before the runner starts.
+    // All modes must arm at rest before the runner starts.
     if (state === "calibrate") {
       if (data.ready) show("run");
-      else $("info").textContent = "Face forward and hold NEUTRAL to start.";
+      else $("info").textContent = params.get("mode") === "finger"
+        ? "Show your hand and bend your index finger to start."
+        : "Face forward and hold NEUTRAL to start.";
     }
     if (cvDebug && !data.frame) console.log("[CV received]", JSON.stringify(data), state);
     if (data.command && data.seq > seq) {
@@ -877,7 +884,8 @@ function connect() {
       ? Math.round(data.confidence * 100) + "%"
       : data.roll === undefined ? "" : "Roll " + data.roll + "° · Pitch " + data.pitch + "°";
     $("gesture").textContent = [data.gesture, reading,
-      data.ready ? "Ready" : "Return to NEUTRAL"].filter(Boolean).join("\n");
+      data.ready ? "Ready" : params.get("mode") === "finger"
+        ? "Bend index to reset" : "Return to NEUTRAL"].filter(Boolean).join("\n");
   };
 }
 menu();
