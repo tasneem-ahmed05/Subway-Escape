@@ -44,5 +44,13 @@ class FingerTest(unittest.TestCase):
             self.assertIsNone(self.read(sample))
             self.assertTrue(self.control.ready)
         self.assertIsNone(self.read(None))
+        self.assertIsNone(self.read(None))
         self.assertIsNone(self.read(hand(12, 0)))
         self.assertFalse(self.control.ready)
+
+    def test_single_dropped_frame_preserves_latch(self):
+        self.arm()
+        self.assertIsNone(self.read(None))
+        self.assertEqual(self.read(hand(0, 12)), "SLIDE")
+        self.assertIsNone(self.read(None))
+        self.assertIsNone(self.read(hand(0, 12)))

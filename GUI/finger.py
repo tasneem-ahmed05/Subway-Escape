@@ -8,14 +8,20 @@ class IndexFinger:
         self.reset()
 
     def reset(self):
+        self.missing = False
         self.ready = False
         self.previous = None
         self.bent_frames = 0
 
     def update(self, hand, width, height):
         if hand is None:
+            # Allow one dropped frame during fast movement without rearming.
+            armed = self.ready and not self.missing
             self.reset()
+            self.missing = True
+            self.ready = armed
             return None, dict(gesture="No hand", ready=False)
+        self.missing = False
 
         # MediaPipe depth has the same scale as x. Compare chord to path
         # length so extension is independent of hand size and camera distance.
