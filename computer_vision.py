@@ -77,7 +77,7 @@ def extract_features(frame, mesh):
 
 
 @contextmanager
-def camera_feed():
+def camera_feed(*, desktop=True):
     """Always release the webcam, including on exit or error."""
     cap = cv2.VideoCapture(0)
     try:
@@ -85,13 +85,15 @@ def camera_feed():
             raise RuntimeError("Cannot open webcam. Check camera permissions.")
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+        if desktop:  # Flask streams frames without an OpenCV window.
+            cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         with mp.solutions.face_mesh.FaceMesh(max_num_faces=1,
                 min_detection_confidence=0.6, min_tracking_confidence=0.6) as mesh:
             yield cap, mesh
     finally:
         cap.release()
-        cv2.destroyAllWindows()
+        if desktop:
+            cv2.destroyAllWindows()
 
 
 def read_frame(cap, mesh):
@@ -121,7 +123,7 @@ def show_camera(frame, points, *lines):
     return key
 
 
-def calibrate(cap, mesh):
+def calibrate(cap, mesh, display=show_camera):
     """Measure a relaxed neutral position before each session or live test."""
     samples = []
     start, last = time.monotonic() + 3, 0
@@ -132,7 +134,8 @@ def calibrate(cap, mesh):
             samples.append(features[:3])
             last = now
         status = f"Get ready: {int(np.ceil(start-now))}" if now < start else f"Samples: {len(samples)}/15"
-        if show_camera(frame, points, "Calibration: head upright, face forward",
+        # The game supplies a streaming display with the same cancel signal.
+        if display(frame, points, "Calibration: head upright, face forward",
                        status, "Q / Esc to exit") == -1:
             return None
     return np.median(samples, axis=0)
@@ -242,8 +245,8 @@ def augment_training(X, y):
 
 def train_model():
     data = load_dataset()
-    test_id = None
-    train = data
+    test_id = "01"
+    train = data[data.participant_id != test_id]
     X, y = augment_training(train[FEATURE_COLUMNS], train["gesture"])
     model = RandomForestClassifier(n_estimators=150, random_state=SEED, n_jobs=-1)
     model.fit(X, y)
@@ -263,6 +266,8 @@ def load_model():
 
 def evaluate_model():
     bundle = load_model()
+    if bundle.get("test_id") is None:
+        raise ValueError("Cannot evaluate this model (test_id=None). No participant was held out for testing.")
     data = load_dataset()
     test = data[data.participant_id == bundle["test_id"]]
     actual = test["gesture"]

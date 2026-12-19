@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Subway Escape AI</title>
+  <link rel="stylesheet" href="style.css" />
+  <body data-state="menu">
+    <div id="audio">
+      <button id="mute" aria-label="Mute sound">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
+          <path d="M2 9h5l6-5v16l-6-5H2Z" />
+          <path id="waves" d="M16 8q4 4 0 8M19 5q7 7 0 14" stroke="white" stroke-width="2" fill="none" />
+        </svg></button
+      ><input id="volume" aria-label="Volume" type="range" value="80" />
+    </div>
+    <main>
+      <section id="controls">
+        <select id="mode" aria-label="Control mode">
+          <option value="hand">Hand Gesture Control</option>
+          <option value="direct">Random Forest</option>
+        </select>
+      </section>
+      <h1><span data-label="Subway">Subway</span><span data-label="Escape AI">Escape AI</span></h1>
+      <footer>
+        <button class="primary" id="start">START GAME</button>
+        <div class="tips" id="tips"><b>← →</b> Tilt to shoulder <b>↑</b> Chin up <b>↓</b> Chin down</div>
+      </footer>
+    </main>
+    <section id="hud">
+      <div id="score"></div>
+      <button id="pause" aria-label="Pause">II</button>
+    </section>
+    <aside>
+      <div id="activeMode"></div>
+      <img id="preview" alt="Camera preview" hidden />
+      <div id="gesture"></div>
+      <meter id="confidence" hidden></meter>
+    </aside>
+    <section id="panel">
+      <article>
+        <h2 id="title"></h2>
+        <div id="info"></div>
+        <button class="primary" id="again"></button><button id="menu">MAIN MENU</button>
+      </article>
+    </section>
+    <script type="module" src="game.js"></script>
+  </body>
+</html>
