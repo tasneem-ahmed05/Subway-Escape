@@ -823,18 +823,10 @@ $("mode").onchange = () => {
   $("tips").innerHTML = $("mode").value === "hand"
     ? "Index <b>→</b> Right · Index + middle <b>←</b> Left<br>Open palm <b>↑</b> Jump · Fist <b>↓</b> Slide"
     : headTips;
-  $("angles").hidden = $("mode").value !== "direct";
 };
 $("mode").onchange();
-for (const axis of ["roll", "pitch"]) {
-  $(axis).oninput = () => { $(axis + "Value").textContent = $(axis).value + "°"; };
-}
 function connect() {
   const params = new URLSearchParams({mode: $("mode").value});
-  if ($("mode").value === "direct") {
-    params.set("roll", $("roll").value);
-    params.set("pitch", $("pitch").value);
-  }
   if (cvDebug) params.set("cvdebug", "1");
   $("activeMode").textContent = $("mode").selectedOptions[0].textContent;
   const es = (stream = new EventSource("/camera?" + params));

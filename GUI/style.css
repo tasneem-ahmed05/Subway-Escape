@@ -288,13 +288,10 @@ h2 {
   padding: .35em;
   border-radius: .6em;
 }
-#angles summary, #activeMode {
+#activeMode {
   color: #ffda38;
   padding: .3em;
 }
-#angles summary { cursor: pointer; }
-#angles label, #angles input { display: block; margin: .5em auto; }
-#angles input { width: 10em; }
 #gesture { white-space: pre-line; }
 @media (max-aspect-ratio: 1/1) {
   #controls { top: 1vh; font-size: 12px; }
