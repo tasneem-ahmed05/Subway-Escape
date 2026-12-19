@@ -245,8 +245,8 @@ def augment_training(X, y):
 
 def train_model():
     data = load_dataset()
-    test_id = None
-    train = data
+    test_id = "01"
+    train = data[data.participant_id != test_id]
     X, y = augment_training(train[FEATURE_COLUMNS], train["gesture"])
     model = RandomForestClassifier(n_estimators=150, random_state=SEED, n_jobs=-1)
     model.fit(X, y)
@@ -266,6 +266,8 @@ def load_model():
 
 def evaluate_model():
     bundle = load_model()
+    if bundle.get("test_id") is None:
+        raise ValueError("Cannot evaluate this model (test_id=None). No participant was held out for testing.")
     data = load_dataset()
     test = data[data.participant_id == bundle["test_id"]]
     actual = test["gesture"]
