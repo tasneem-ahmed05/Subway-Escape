@@ -589,9 +589,12 @@ onkeydown = (e) => {
   if (e.repeat) return;
   if (arrows[e.key]) {
     e.preventDefault();
-    action(arrows[e.key]);
+    const lane_before = lane;
+    const accepted = !!action(arrows[e.key]);
+    cameraEvent("keyboard", { command: arrows[e.key], lane_before, accepted });
   }
   if (["Escape", "p", "P"].includes(e.key)) pause();
+  if (e.code === "KeyB" && !e.ctrlKey && !e.metaKey && !e.altKey) cameraEvent("marker");
 };
 const sparks = Array.from({ length: 32 }, () => part(scene, 0xffdf35, 0, -2, 0, 0.08, 0.16, 0.08, leaf));
 let spark = 0;
@@ -732,7 +735,25 @@ function show(mode, title = "", info = "", button = "") {
   $("again").textContent = button;
   $("again").hidden = !button;
 }
-function disconnect() {
+// Correlate input frames with game decisions without waiting for any response.
+let cameraSession = null;
+let lastFrame = 0;
+function cameraEvent(event, details = {}) {
+  if (!cameraSession) return;
+  const body = JSON.stringify({
+    session: cameraSession, event, frame_id: lastFrame, ...details,
+    game_state: state, lane, x: +hero.position.x.toFixed(3), y: +hero.position.y.toFixed(3),
+    jump_s: +jump.toFixed(3), slide_s: +slide.toFixed(3),
+    distance_m: +distance.toFixed(2), browser_ms: Math.round(performance.now()),
+  });
+  fetch("/camera/event", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true,
+  }).catch(() => {}); // Diagnostics must not interrupt the game.
+}
+function disconnect(reason = "exit") {
+  cameraEvent(reason);
+  cameraSession = null;
+  lastFrame = 0;
   clearTimeout(timer);
   stream?.close();
   stream = null;
@@ -767,14 +788,16 @@ function keyboard(message) {
 function pause() {
   if (state === "run") {
     music.pause();
+    cameraEvent("pause");
     show("pause", "PAUSED", "Press P or Escape to resume", "RESUME");
   } else if (state === "pause") {
     show("run");
+    cameraEvent("resume");
     music.play().catch(() => {});
   }
 }
 function finish() {
-  disconnect();
+  disconnect("game_over");
   music.pause();
   sound("crash");
   points = Math.floor(distance * 10) + coins * 50;
@@ -839,6 +862,11 @@ function connect() {
   es.onmessage = (e) => {
     if (stream !== es) return;
     const data = JSON.parse(e.data);
+    if (data.session) {
+      cameraSession = data.session;
+      return;
+    }
+    if (data.frame_id) lastFrame = data.frame_id;
     if (data.error) {
       keyboard(data.error);
       return;
@@ -856,7 +884,10 @@ function connect() {
     }
     // Hand mode starts as soon as tracking is available.
     if (state === "calibrate") {
-      if (data.ready) show("run");
+      if (data.ready) {
+        show("run");
+        cameraEvent("running");
+      }
       else $("info").textContent = params.get("mode") === "hand"
         ? "Show either hand to start."
         : "Face forward and hold NEUTRAL to start.";
@@ -864,7 +895,10 @@ function connect() {
     if (cvDebug && !data.frame) console.log("[CV received]", JSON.stringify(data), state);
     if (data.command && data.seq > seq) {
       seq = data.seq;
-      if (action(data.command)) lastCommand = data.command;
+      const lane_before = lane;
+      const accepted = !!action(data.command);
+      if (accepted) lastCommand = data.command;
+      cameraEvent("action", { command: data.command, seq, lane_before, accepted });
       if (cvDebug) {
         console.log("[CV action]", seq, data.command, state, "lane", lane, "jump", jump, "slide", slide);
         if (state === "run") traceMove = seq;

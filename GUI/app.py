@@ -1,9 +1,12 @@
 """Local game server. Only the camera worker imports the CV dependencies."""
 import base64
+import csv
+from datetime import datetime, timezone
+from uuid import uuid4
 from collections import deque
 import json
 from pathlib import Path
-from queue import Queue, Empty
+from queue import Queue, Empty, Full
 import sys
 from threading import Event, Lock, Thread
 from time import monotonic
@@ -32,6 +35,107 @@ def client(name):
 @app.get("/assets/<path:name>")
 def assets(name):
     return send_from_directory(ROOT / "GUI" / "assets", name)
+
+
+# Local diagnostics for DirectCamera only. Never enqueue images or landmarks.
+CSV_PATH = ROOT / "GUI" / "camera_debug.csv"
+COLUMNS = """session utc elapsed_ms event frame_id seq frame_gap_ms tracking
+raw_roll raw_pitch raw_yaw neutral_roll neutral_pitch neutral_yaw roll pitch yaw
+roll_limit pitch_limit held_before gesture command game_state accepted
+lane_before lane x y jump_s slide_s distance_m browser_ms status""".split()
+records = Queue(maxsize=4096)
+sessions = {}
+writer_lock = Lock()
+writer_thread = None
+
+
+def write_records():
+    """Batch disk access off the camera thread. Close between batches."""
+    while True:
+        batch = [records.get()]
+        deadline = monotonic() + .2
+        while len(batch) < 128 and monotonic() < deadline:
+            try:
+                batch.append(records.get(timeout=max(0, deadline - monotonic())))
+            except Empty:
+                break
+        try:
+            with CSV_PATH.open("a", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=COLUMNS)
+                if file.tell() == 0:
+                    writer.writeheader()
+                writer.writerows(batch)
+        except (OSError, ValueError) as error:
+            app.logger.warning("Cannot save camera_debug.csv: %s", error)
+        finally:
+            for _ in batch:
+                records.task_done()
+
+
+class CameraLog:
+    def __init__(self, limits):
+        global writer_thread
+        self.session = uuid4().hex
+        self.start = monotonic()
+        self.last = None
+        self.limits = limits
+        with writer_lock:
+            if writer_thread is None:
+                writer_thread = Thread(target=write_records, daemon=True)
+                writer_thread.start()
+            # Allow late game-over acknowledgements from a closing page.
+            if len(sessions) >= 4:
+                sessions.pop(next(iter(sessions)))
+            sessions[self.session] = self
+        self.add("start")
+
+    def add(self, event, **fields):
+        row = dict(session=self.session, utc=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                   elapsed_ms=round((monotonic() - self.start) * 1000), event=event,
+                   roll_limit=self.limits[0], pitch_limit=self.limits[1], **fields)
+        try:
+            records.put_nowait(row)
+        except Full:
+            app.logger.warning("Camera diagnostic queue full, skipped row")
+
+    def frame(self, frame_id, features, neutral, points, held, state, command):
+        now = monotonic()
+        gap = round((now - self.last) * 1000, 1) if self.last is not None else None
+        self.last = now
+        tracking = "ok" if features is not None else ("no_face" if points is None else "invalid_pose")
+        angles = {}
+        for i, axis in enumerate(("roll", "pitch", "yaw")):
+            angles["neutral_" + axis] = round(float(neutral[i]), 3)
+            if features is not None:
+                angles[axis] = round(float(features[i]), 3)
+                angles["raw_" + axis] = round(float(features[i] + neutral[i]), 3)
+        self.add("frame", frame_id=frame_id, frame_gap_ms=gap, tracking=tracking,
+                 held_before=held, gesture=state["gesture"], command=command, **angles)
+
+
+@app.post("/camera/event")
+def game_event():
+    # Only accept known local sessions and a fixed set of non-image fields.
+    if request.headers.get("Sec-Fetch-Site") != "same-origin" or not request.content_length or request.content_length > 1024:
+        return "", 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("session"), str):
+        return "", 400
+    log = sessions.get(data["session"])
+    if log is None:
+        return "", 404
+    event = data.get("event")
+    if event not in ("action", "keyboard", "marker", "pause", "resume", "game_over", "exit", "running"):
+        return "", 400
+    if data.get("game_state") not in ("calibrate", "run", "pause", "over"):
+        return "", 400
+    if data.get("command") not in (None, "MOVE_LEFT", "MOVE_RIGHT", "JUMP", "SLIDE"):
+        return "", 400
+    numeric = ("frame_id", "seq", "accepted", "lane_before", "lane", "x", "y",
+               "jump_s", "slide_s", "distance_m", "browser_ms")
+    fields = {k: data[k] for k in numeric if isinstance(data.get(k), (float, int))}
+    log.add(event, game_state=data["game_state"], command=data.get("command"), **fields)
+    return "", 204
 
 
 class DirectCamera:
@@ -75,6 +179,7 @@ def capture(events, stopped, debug, controller):
     if not camera.acquire(timeout=2):
         events.put(dict(error="Camera busy."))
         return
+    log = None
     try:
         if stopped.is_set():
             return
@@ -119,15 +224,23 @@ def capture(events, stopped, debug, controller):
             return 0
 
         def preview(frame, points, instructions, status, keys):
+            if log:
+                log.add("calibration", status=status, tracking="face" if points is not None else "no_face")
             return publish(frame, points, status=status)
 
         if stopped.is_set():
             return
         feed = hand_feed() if finger else cv.camera_feed(desktop=False)
         with feed as (cap, tracker):
+            if isinstance(controller, DirectCamera):
+                log = CameraLog(controller.limits)
+                events.put(dict(session=log.session))
             neutral = None if finger else cv.calibrate(cap, tracker, display=preview)
             if not finger and neutral is None:
                 return
+            if log:
+                log.add("calibrated", neutral_roll=neutral[0], neutral_pitch=neutral[1],
+                        neutral_yaw=neutral[2])
             history = deque(maxlen=2)
             ready = False
             previous = None
@@ -141,6 +254,7 @@ def capture(events, stopped, debug, controller):
                     if features is not None:
                         features[:3] -= neutral
                     if controller is not None:
+                        held = controller.held
                         command, state = controller.update(features)
                     else:
                         if features is None:
@@ -159,12 +273,16 @@ def capture(events, stopped, debug, controller):
                     events.put(dict(command=command, **state))
                 elif previous != transition:
                     events.put(state)
+                if log:
+                    log.frame(frame_id, features, neutral, points, held, state, command)
                 previous = transition
                 publish(frame, points, **state)
     except Exception:
         app.logger.exception("Vision unavailable")
         events.put(dict(error="Check camera access and Python dependencies."))
     finally:
+        if log:
+            log.add("stop")
         camera.release()
         events.put(None)
 
@@ -173,6 +291,7 @@ def stream(controller, debug=False):
     events, stopped = Queue(), Event()
     Thread(target=capture, args=(events, stopped, debug, controller), daemon=True).start()
     seq = 0
+    log = None
     try:
         while True:
             try:
@@ -182,9 +301,13 @@ def stream(controller, debug=False):
                 continue
             if item is None:
                 break
+            if "session" in item:
+                log = sessions.get(item["session"])
             if "command" in item:
                 seq += 1
                 item["seq"] = seq
+                if log:
+                    log.add("dispatch", frame_id=item["frame_id"], seq=seq, command=item["command"])
             if debug and "frame" not in item:
                 print("[CV SSE]", item, flush=True)
             yield f"data: {json.dumps(item)}\n\n"
