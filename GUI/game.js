@@ -851,6 +851,9 @@ $("mode").onchange();
 function connect() {
   const params = new URLSearchParams({mode: $("mode").value});
   if (cvDebug) params.set("cvdebug", "1");
+  if (params.get("mode") === "direct" && new URLSearchParams(location.search).get("classic") === "1") {
+    params.set("classic", "1");
+  }
   $("activeMode").textContent = $("mode").selectedOptions[0].textContent;
   const es = (stream = new EventSource("/camera?" + params));
   let lastCommand = "—", last = "",

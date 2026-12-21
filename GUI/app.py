@@ -92,7 +92,7 @@ class CameraLog:
     def add(self, event, **fields):
         row = dict(session=self.session, utc=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                    elapsed_ms=round((monotonic() - self.start) * 1000), event=event,
-                   roll_limit=self.limits[0], pitch_limit=self.limits[1], **fields)
+                   roll_limit=self.limits[0], pitch_limit=fields.pop("pitch_limit", self.limits[1]), **fields)
         try:
             records.put_nowait(row)
         except Full:
@@ -109,6 +109,8 @@ class CameraLog:
             if features is not None:
                 angles[axis] = round(float(features[i]), 3)
                 angles["raw_" + axis] = round(float(features[i] + neutral[i]), 3)
+        if len(self.limits) == 3 and features is not None and features[1] < 0:
+            angles["pitch_limit"] = self.limits[2]
         self.add("frame", frame_id=frame_id, frame_gap_ms=gap, tracking=tracking,
                  held_before=held, gesture=state["gesture"], command=command, **angles)
 
@@ -139,6 +141,48 @@ def game_event():
 
 
 class DirectCamera:
+    """React immediately, with separate release thresholds for each axis."""
+
+    def __init__(self, roll=3, pitch=7, down=8):
+        self.limits = (roll, pitch, down)
+        self.held = self.horizontal = self.vertical = None
+
+    def update(self, features):
+        if features is None:
+            return None, dict(gesture="No face", ready=False)
+
+        roll, pitch = map(float, features[:2])
+        turn, up, down = self.limits
+        vertical_limit = up if pitch >= 0 else down
+        # Re-arm each axis separately. Reversing or switching axes does
+        # not require a neutral frame, and a held pose never auto-repeats.
+        if abs(roll) <= turn / 2:
+            self.horizontal = None
+        if abs(pitch) <= vertical_limit / 2:
+            self.vertical = None
+
+        command = None
+        pose = "NEUTRAL"
+        # Natural tilts can move the chin too. Give steering priority,
+        # but ignore slight sideways drift during a strong nod.
+        if abs(roll) >= turn and abs(roll) >= .70 * abs(pitch):
+            pose = "LEFT" if roll > 0 else "RIGHT"
+            if self.horizontal != pose:
+                command = "MOVE_" + pose
+                self.horizontal = pose
+        elif abs(roll) <= turn * 2 / 3 and abs(pitch) >= vertical_limit:
+            pose = "UP" if pitch > 0 else "DOWN"
+            if self.vertical != pose:
+                command = "JUMP" if pitch > 0 else "SLIDE"
+                self.vertical = pose
+
+        # Report the current pose, not an old action held by hysteresis.
+        self.held = pose if pose != "NEUTRAL" else None
+        return command, dict(gesture=pose, ready=True,
+                             roll=round(roll, 1), pitch=round(pitch, 1))
+
+
+class ClassicCamera:
     """React on the first qualifying frame after calibration."""
 
     def __init__(self, roll, pitch):
@@ -232,7 +276,7 @@ def capture(events, stopped, debug, controller):
             return
         feed = hand_feed() if finger else cv.camera_feed(desktop=False)
         with feed as (cap, tracker):
-            if isinstance(controller, DirectCamera):
+            if isinstance(controller, (DirectCamera, ClassicCamera)):
                 log = CameraLog(controller.limits)
                 events.put(dict(session=log.session))
             neutral = None if finger else cv.calibrate(cap, tracker, display=preview)
@@ -326,10 +370,11 @@ def camera_stream():
     controller = HandGesture() if mode == "hand" else None
     if mode == "direct":
         roll = request.args.get("roll", 3, type=int)
-        pitch = request.args.get("pitch", 3, type=int)
+        classic = request.args.get("classic") == "1"
+        pitch = request.args.get("pitch", 3 if classic else 7, type=int)
         if not (3 <= roll <= 20 and 3 <= pitch <= 20):
             return "Angles must be between 3 and 20 degrees", 400
-        controller = DirectCamera(roll, pitch)
+        controller = ClassicCamera(roll, pitch) if classic else DirectCamera(roll, pitch)
     return Response(stream(controller, request.args.get("cvdebug") == "1"),
                     mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store"})
