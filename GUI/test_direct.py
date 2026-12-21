@@ -1,30 +1,40 @@
 import unittest
+from itertools import product
 
 from GUI.app import DirectCamera
 
 
 class DirectControl(unittest.TestCase):
-    def test_first_frame_and_changes(self):
-        poses = [(-3, 0), (3, 0), (0, -3), (0, 3)]
-        commands = ["MOVE_RIGHT", "MOVE_LEFT", "SLIDE", "JUMP"]
-        for start in range(4):
-            control = DirectCamera(3, 3)
-            for i in range(start, start + 4):
-                command, state = control.update(poses[i % 4])
-                self.assertTrue(state["ready"])
-                self.assertEqual(command, commands[i % 4])
-                self.assertIsNone(control.update(poses[i % 4])[0])
+    def test_every_command_requires_neutral_before_any_next_command(self):
+        poses = {(-3, 0): "MOVE_RIGHT", (3, 0): "MOVE_LEFT",
+                 (0, -3): "SLIDE", (0, 3): "JUMP"}
+        for first, second in product(poses, repeat=2):
+            with self.subTest(first=first, second=second):
+                control = DirectCamera(3, 3)
+                frames = [(0, 0), first, first, second, (2, -2), second]
+                results = [control.update(frame) for frame in frames]
+                self.assertEqual([cmd for cmd, _ in results],
+                                 [None, poses[first], None, None, None, poses[second]])
+                self.assertEqual([state["ready"] for _, state in results],
+                                 [True, False, False, False, True, False])
 
-    def test_noise_release_and_tracking_gap(self):
+    def test_chin_motion_during_turn_is_ignored(self):
         control = DirectCamera(3, 3)
-        frames = [(2.9, 0), (3, 0), None, (3, 0), (3, -3.2),
-                  (2, 0), (3, 0), (1, 0), (3, 0)]
+        frames = [(0, 0), (-4, 1), (-4, 5), (-4, 1), (0, 2.1), (0, 5),
+                  (1, 1), (0, 5)]
         self.assertEqual([control.update(f)[0] for f in frames],
-                         [None, "MOVE_LEFT", None, None, None,
-                          None, None, None, "MOVE_LEFT"])
+                         [None, "MOVE_RIGHT", None, None, None, None, None, "JUMP"])
+
+    def test_start_and_tracking_gap_require_rest(self):
+        control = DirectCamera(3, 3)
+        frames = [(3, 0), (0, 0), None, (0, -3), (0, 0), (0, -3)]
+        self.assertEqual([control.update(f)[0] for f in frames], [None]*5 + ["SLIDE"])
 
     def test_custom_sensitivity(self):
         control = DirectCamera(7, 6)
-        self.assertIsNone(control.update((6, -5))[0])
+        for pose in [(0, 0), (6, -5)]:
+            self.assertIsNone(control.update(pose)[0])
         self.assertEqual(control.update((7, 0))[0], "MOVE_LEFT")
+        self.assertIsNone(control.update((0, -6))[0])
+        self.assertTrue(control.update((4, -4))[1]["ready"])
         self.assertEqual(control.update((0, -6))[0], "SLIDE")

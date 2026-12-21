@@ -35,38 +35,39 @@ def assets(name):
 
 
 class DirectCamera:
-    """React on the first qualifying frame after calibration."""
+    """One immediate command per return to calibrated neutral."""
 
     def __init__(self, roll, pitch):
         self.limits = (roll, pitch)
-        self.held = None
+        self.ready = False
 
     def update(self, features):
         if features is None:
-            # Keep the latch through tracking gaps to avoid repeating a hold.
+            self.ready = False
             return None, dict(gesture="No face", ready=False)
 
         roll, pitch = map(float, features[:2])
         x, y = roll / self.limits[0], pitch / self.limits[1]
         strength = max(abs(x), abs(y))
         command = None
-        if strength <= .5:
-            self.held = None
-        elif strength >= 1:
-            # Near a diagonal, keep the active axis until the other clearly wins.
-            horizontal = abs(x) >= abs(y)
-            if self.held and abs(abs(x) - abs(y)) < .2:
-                horizontal = self.held in ("LEFT", "RIGHT")
-            if horizontal:
+        # Both axes must return within two thirds of their trigger angles.
+        # One centered frame is enough. Changing direction never rearms.
+        if strength <= 2 / 3:
+            self.ready = True
+            pose = "NEUTRAL"
+        elif strength < 1:
+            pose = "Tracking"
+        else:
+            if abs(x) >= abs(y):
                 pose = "LEFT" if x > 0 else "RIGHT"
                 action = "MOVE_" + pose
             else:
                 pose = "UP" if y > 0 else "DOWN"
                 action = "JUMP" if y > 0 else "SLIDE"
-            if pose != self.held and abs(x if horizontal else y) >= 1:
-                self.held = pose
+            if self.ready:
                 command = action
-        return command, dict(gesture=self.held or "NEUTRAL", ready=True,
+                self.ready = False
+        return command, dict(gesture=pose, ready=self.ready,
                              roll=round(roll, 1), pitch=round(pitch, 1))
 
 
