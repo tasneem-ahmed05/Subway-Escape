@@ -2,8 +2,6 @@
 import base64
 from collections import deque
 import json
-from math import atan2, degrees, isfinite
-from statistics import median
 from pathlib import Path
 from queue import Queue, Empty
 import sys
@@ -37,68 +35,38 @@ def assets(name):
 
 
 class DirectCamera:
-    """Use same-frame eye alignment for steering, temporal confirmation for pitch."""
+    """React on the first qualifying frame after calibration."""
 
-    actions = {"LEFT": "MOVE_LEFT", "RIGHT": "MOVE_RIGHT",
-               "UP": "JUMP", "DOWN": "SLIDE"}
+    def __init__(self, roll, pitch):
+        self.limits = (roll, pitch)
+        self.held = None
 
-    def __init__(self, roll=4, pitch=8, down=None):
-        self.roll = roll
-        self.up = pitch
-        self.down = pitch if down is None else down
-        self.held = self.pending = None
-        self.lost = False
-
-    @staticmethod
-    def eye_angle(points):
-        # Outer eye corners track head tilt independently of gaze direction.
-        if points is None:
-            return None
-        dx, dy = points[263, :2] - points[33, :2]
-        if not (dx > 10 and isfinite(dx) and isfinite(dy)):
-            return None
-        return degrees(atan2(dy, dx))
-
-    def direction(self, roll, pitch, steering=False):
-        x = abs(roll) / self.roll
-        y = abs(pitch) / (self.up if pitch > 0 else self.down)
-        # Accept a natural chin movement during a tilt. Reject diagonals
-        # dominated by pitch instead of turning them into a jump.
-        if x <= .65 and y <= .65:
-            return "NEUTRAL"
-        if x >= (.8 if steering else 1) and (y <= .85 or x >= 1.15 * y):
-            return "LEFT" if roll > 0 else "RIGHT"
-        if y >= 1 and x <= .65:
-            return "UP" if pitch > 0 else "DOWN"
-        return None
-
-    def update(self, features, eye_roll=None):
+    def update(self, features):
         if features is None:
-            self.pending = None
-            self.lost = True
+            # Keep the latch through tracking gaps to avoid repeating a hold.
             return None, dict(gesture="No face", ready=False)
 
         roll, pitch = map(float, features[:2])
-        # A second geometric cue lets a short turn fire immediately.
-        # Without agreement, require two readings as a noise fallback.
-        aligned = (eye_roll is not None and roll * eye_roll > 0
-                   and abs(eye_roll) >= .75 * self.roll)
-        pose = self.direction(roll, pitch, aligned)
-        if eye_roll is not None and abs(eye_roll) >= .8 * self.roll:
-            if pose in ("UP", "DOWN", "NEUTRAL"):
-                pose = None
-        instant = aligned and pose in ("LEFT", "RIGHT")
+        x, y = roll / self.limits[0], pitch / self.limits[1]
+        strength = max(abs(x), abs(y))
         command = None
-        if pose and (instant or pose == self.pending):
-            if pose == "NEUTRAL":
-                self.held = None
-                self.lost = False
-            elif not self.lost and pose != self.held:
+        if strength <= .5:
+            self.held = None
+        elif strength >= 1:
+            # Near a diagonal, keep the active axis until the other clearly wins.
+            horizontal = abs(x) >= abs(y)
+            if self.held and abs(abs(x) - abs(y)) < .2:
+                horizontal = self.held in ("LEFT", "RIGHT")
+            if horizontal:
+                pose = "LEFT" if x > 0 else "RIGHT"
+                action = "MOVE_" + pose
+            else:
+                pose = "UP" if y > 0 else "DOWN"
+                action = "JUMP" if y > 0 else "SLIDE"
+            if pose != self.held and abs(x if horizontal else y) >= 1:
                 self.held = pose
-                command = self.actions[pose]
-        self.pending = pose
-        label = "Center head" if self.lost else self.held or "NEUTRAL"
-        return command, dict(gesture=label, ready=not self.lost,
+                command = action
+        return command, dict(gesture=self.held or "NEUTRAL", ready=True,
                              roll=round(roll, 1), pitch=round(pitch, 1))
 
 
@@ -150,13 +118,7 @@ def capture(events, stopped, debug, controller):
                     events.put(dict(frame=base64.b64encode(jpeg).decode(), **data))
             return 0
 
-        eye_samples = deque(maxlen=30)
-
         def preview(frame, points, instructions, status, keys):
-            if isinstance(controller, DirectCamera) and status.startswith("Samples"):
-                angle = controller.eye_angle(points)
-                if angle is not None:
-                    eye_samples.append(angle)
             return publish(frame, points, status=status)
 
         if stopped.is_set():
@@ -166,7 +128,6 @@ def capture(events, stopped, debug, controller):
             neutral = None if finger else cv.calibrate(cap, tracker, display=preview)
             if not finger and neutral is None:
                 return
-            eye_zero = median(eye_samples) if eye_samples else None
             history = deque(maxlen=2)
             ready = False
             previous = None
@@ -180,10 +141,7 @@ def capture(events, stopped, debug, controller):
                     if features is not None:
                         features[:3] -= neutral
                     if controller is not None:
-                        angle = controller.eye_angle(points)
-                        eye_roll = (angle - eye_zero if angle is not None
-                                    and eye_zero is not None else None)
-                        command, state = controller.update(features, eye_roll)
+                        command, state = controller.update(features)
                     else:
                         if features is None:
                             ready = False
@@ -244,12 +202,11 @@ def camera_stream():
         return "Unknown control mode", 400
     controller = HandGesture() if mode == "hand" else None
     if mode == "direct":
-        roll = request.args.get("roll", 4, type=int)
-        pitch = request.args.get("pitch", 8, type=int)
-        down = request.args.get("down", pitch if "pitch" in request.args else 6, type=int)
-        if not all(3 <= angle <= 20 for angle in (roll, pitch, down)):
+        roll = request.args.get("roll", 3, type=int)
+        pitch = request.args.get("pitch", 3, type=int)
+        if not (3 <= roll <= 20 and 3 <= pitch <= 20):
             return "Angles must be between 3 and 20 degrees", 400
-        controller = DirectCamera(roll, pitch, down)
+        controller = DirectCamera(roll, pitch)
     return Response(stream(controller, request.args.get("cvdebug") == "1"),
                     mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store"})
