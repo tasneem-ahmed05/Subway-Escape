@@ -35,38 +35,52 @@ def assets(name):
 
 
 class DirectCamera:
-    """React on the first qualifying frame after calibration."""
+    """Confirm a clear direction twice without a fixed cooldown."""
 
-    def __init__(self, roll, pitch):
-        self.limits = (roll, pitch)
-        self.held = None
+    actions = {"LEFT": "MOVE_LEFT", "RIGHT": "MOVE_RIGHT",
+               "UP": "JUMP", "DOWN": "SLIDE"}
+
+    def __init__(self, roll=5, pitch=8, down=None):
+        self.roll = roll
+        self.up = pitch
+        self.down = pitch if down is None else down
+        self.held = self.pending = None
+        self.lost = False
+
+    def direction(self, roll, pitch):
+        x = abs(roll) / self.roll
+        y = abs(pitch) / (self.up if pitch > 0 else self.down)
+        # A strong secondary axis means a diagonal or a transition. Keep
+        # the previous gesture until the player clearly chooses one axis.
+        if x <= .65 and y <= .65:
+            return "NEUTRAL"
+        if x >= 1 and y <= .85:
+            return "LEFT" if roll > 0 else "RIGHT"
+        if y >= 1 and x <= .65:
+            return "UP" if pitch > 0 else "DOWN"
+        return None
 
     def update(self, features):
         if features is None:
-            # Keep the latch through tracking gaps to avoid repeating a hold.
+            self.pending = None
+            self.lost = True
             return None, dict(gesture="No face", ready=False)
 
         roll, pitch = map(float, features[:2])
-        x, y = roll / self.limits[0], pitch / self.limits[1]
-        strength = max(abs(x), abs(y))
+        pose = self.direction(roll, pitch)
         command = None
-        if strength <= .5:
-            self.held = None
-        elif strength >= 1:
-            # Near a diagonal, keep the active axis until the other clearly wins.
-            horizontal = abs(x) >= abs(y)
-            if self.held and abs(abs(x) - abs(y)) < .2:
-                horizontal = self.held in ("LEFT", "RIGHT")
-            if horizontal:
-                pose = "LEFT" if x > 0 else "RIGHT"
-                action = "MOVE_" + pose
-            else:
-                pose = "UP" if y > 0 else "DOWN"
-                action = "JUMP" if y > 0 else "SLIDE"
-            if pose != self.held and abs(x if horizontal else y) >= 1:
+        # Filter isolated spikes AND one-frame dips back to center.
+        # A different deliberate direction can follow immediately.
+        if pose and pose == self.pending:
+            if pose == "NEUTRAL":
+                self.held = None
+                self.lost = False
+            elif not self.lost and pose != self.held:
                 self.held = pose
-                command = action
-        return command, dict(gesture=self.held or "NEUTRAL", ready=True,
+                command = self.actions[pose]
+        self.pending = pose
+        label = "Center head" if self.lost else self.held or "NEUTRAL"
+        return command, dict(gesture=label, ready=not self.lost,
                              roll=round(roll, 1), pitch=round(pitch, 1))
 
 
@@ -202,11 +216,12 @@ def camera_stream():
         return "Unknown control mode", 400
     controller = HandGesture() if mode == "hand" else None
     if mode == "direct":
-        roll = request.args.get("roll", 3, type=int)
-        pitch = request.args.get("pitch", 3, type=int)
-        if not (3 <= roll <= 20 and 3 <= pitch <= 20):
+        roll = request.args.get("roll", 5, type=int)
+        pitch = request.args.get("pitch", 8, type=int)
+        down = request.args.get("down", pitch if "pitch" in request.args else 6, type=int)
+        if not all(3 <= angle <= 20 for angle in (roll, pitch, down)):
             return "Angles must be between 3 and 20 degrees", 400
-        controller = DirectCamera(roll, pitch)
+        controller = DirectCamera(roll, pitch, down)
     return Response(stream(controller, request.args.get("cvdebug") == "1"),
                     mimetype="text/event-stream",
                     headers={"Cache-Control": "no-store"})

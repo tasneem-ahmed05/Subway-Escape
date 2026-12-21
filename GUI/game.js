@@ -500,6 +500,7 @@ let state = "menu",
   coins,
   lane,
   jump,
+  dive,
   slide,
   clock = 0,
   fall,
@@ -524,6 +525,7 @@ function reset(menu = false) {
     b.visible = false;
   }
   while (active.length) recycle(0);
+  dive = false;
   distance = points = coins = lane = jump = slide = fall = step = row = 0;
   next = 31;
   hero.position.set(0, 0, 0);
@@ -565,12 +567,18 @@ function generate() {
     row++;
   }
 }
-function action(a) {
+function action(a, headControl = false) {
   if (state !== "run") return;
   if (a === "JUMP" && !jump) {
     jump = 0.99;
     slide = 0;
     sound("jump");
+    return true;
+  }
+  if (a === "SLIDE" && jump && headControl) {
+    // Mirror the rising arc onto its descending half at the same height.
+    jump = Math.min(jump, 0.99 - jump);
+    dive = true;
     return true;
   }
   if (a === "SLIDE" && !jump && !slide) {
@@ -601,7 +609,11 @@ function update(dt) {
   step += dt * (12 + speed * 0.31);
   hero.position.x +=
     Math.sign(lane * 3 - hero.position.x) * Math.min(Math.abs(lane * 3 - hero.position.x), dt * 13);
-  jump = Math.max(0, jump - dt);
+  jump = Math.max(0, jump - dt * (dive ? 4 : 1));
+  if (dive && !jump) {
+    dive = false;
+    action("SLIDE");
+  }
   slide = Math.max(0, slide - dt);
   hero.position.y = 9 * jump * (0.99 - jump);
   generate();
@@ -864,7 +876,7 @@ function connect() {
     if (cvDebug && !data.frame) console.log("[CV received]", JSON.stringify(data), state);
     if (data.command && data.seq > seq) {
       seq = data.seq;
-      if (action(data.command)) lastCommand = data.command;
+      if (action(data.command, params.get("mode") === "direct")) lastCommand = data.command;
       if (cvDebug) {
         console.log("[CV action]", seq, data.command, state, "lane", lane, "jump", jump, "slide", slide);
         if (state === "run") traceMove = seq;
@@ -884,7 +896,7 @@ function connect() {
       ? Math.round(data.confidence * 100) + "%"
       : data.roll === undefined ? "" : "Roll " + data.roll + "° · Pitch " + data.pitch + "°";
     $("gesture").textContent = [data.gesture, reading,
-      data.ready ? "Ready" : forest ? "Return to NEUTRAL" : "Show your face"].filter(Boolean).join("\n");
+      data.ready ? "Ready" : data.gesture === "No face" ? "Show your face" : "Return to NEUTRAL"].filter(Boolean).join("\n");
   };
 }
 menu();
