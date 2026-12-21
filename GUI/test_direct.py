@@ -44,3 +44,23 @@ class DirectControl(unittest.TestCase):
         self.assertEqual(control.update((7, 0))[0], "MOVE_LEFT")
         self.assertIsNone(control.update((0, -6))[0])
         self.assertEqual(control.update((0, -6))[0], "SLIDE")
+
+    def test_first_frame_steering_and_reversal(self):
+        control = DirectCamera()
+        self.assertEqual(control.update((-3.6, 5), -3.4)[0], "MOVE_RIGHT")
+        self.assertIsNone(control.update((-4, 6), -4)[0])
+        self.assertEqual(control.update((4, -4), 3.5)[0], "MOVE_LEFT")
+        self.assertEqual(control.update((-9, 9), -8)[0], "MOVE_RIGHT")
+
+    def test_disagreement_spikes_and_tilt_do_not_jump(self):
+        control = DirectCamera()
+        for roll, pitch, eyes in [(0, 0, 0), (9, 0, .1), (0, 0, 0),
+                                  (0, 12, 0), (0, 0, 0), (-4, 1, 3),
+                                  (1, 10, 5), (1, 10, 5), (0, 0, 0)]:
+            self.assertIsNone(control.update((roll, pitch), eyes)[0])
+
+    def test_small_turn_with_chin_motion_only_fires_once(self):
+        control = DirectCamera()
+        frames = [(-4, 1), (-4, 5), (-4, 1), (-7, 11), (-7, 11)]
+        self.assertEqual([control.update(f, f[0])[0] for f in frames],
+                         ["MOVE_RIGHT", None, None, None, None])
